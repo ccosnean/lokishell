@@ -238,7 +238,7 @@ def main():
     args = parser.parse_args()
     if sys.version_info < (3, 11) or sys.platform not in ('darwin', 'linux'):
         raise ValueError('This installer requires macOS or Linux with Python 3.11 or newer.')
-    for command in ('curl', 'direnv'):
+    for command in ('curl',):
         if not shutil.which(command):
             raise ValueError(f'{command} is required. Install it with your package manager and rerun the installer.')
     prefix = Path(args.prefix).expanduser().resolve()

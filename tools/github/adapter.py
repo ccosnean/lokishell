@@ -43,15 +43,31 @@ def prepare(ctx):
             for field, value in fields.items():
                 if field not in config:
                     settings.setdefault(field, value)
-    helper = '!'+shlex.quote(ctx.core.executable())+f' _tool {ctx.tool.id} credential'
-    content = ('[user]\n    useConfigOnly = true\n'
-               '[credential]\n    helper =\n    helper = '+json.dumps(helper)+'\n'
-               '[url "https://github.com/"]\n'
-               '    insteadOf = git@github.com:\n    insteadOf = ssh://git@github.com/\n')
-    for key, field in (('name', 'git_name'), ('email', 'git_email')):
-        if ctx.setting(field):
-            content += '[user]\n    '+key+' = '+json.dumps(ctx.setting(field))+'\n'
-    ctx.write('gitconfig', content)
+    ctx.write('gitconfig', gitconfig(ctx))
+
+
+def gitconfig(ctx):
+    """Persona Git config layered on top of the user's own, never replacing it.
+
+    GIT_CONFIG_GLOBAL points here, so include both standard global files first. Later
+    entries win, giving the persona's name/email as the default; repository config and
+    GIT_AUTHOR_*/GIT_COMMITTER_* variables still override it as usual.
+    """
+    xdg = Path(os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config') / 'git/config'
+    home = Path.home() / '.gitconfig'
+    helper = ('!LOKI_HOME='+shlex.quote(str(ctx.core.root()))+' '+shlex.quote(ctx.core.executable())
+              + f' _tool {ctx.tool.id} credential')
+    lines = ['# Managed by LokiShell for persona '+ctx.persona+'. Edit ~/.gitconfig instead.',
+             '[include]', '    path = '+json.dumps(str(xdg)), '    path = '+json.dumps(str(home)),
+             # Only github.com uses the persona token; other hosts keep your helpers.
+             '[credential "https://github.com"]', '    helper =', '    helper = '+json.dumps(helper),
+             '[url "https://github.com/"]',
+             '    insteadOf = git@github.com:', '    insteadOf = ssh://git@github.com/']
+    identity = [(key, ctx.setting(field)) for key, field in (('name', 'git_name'), ('email', 'git_email'))]
+    if any(value for _, value in identity):
+        lines.append('[user]')
+        lines += ['    '+key+' = '+json.dumps(value) for key, value in identity if value]
+    return '\n'.join(lines)+'\n'
 
 
 def login(ctx):

@@ -7,10 +7,12 @@ import sys
 from unittest.mock import patch
 
 from tests.support import LokiFixture, module
+from lokishell.dispatch import native_command
 
 
-# Capture the real CLI before LokiFixture adds its authentication stubs to PATH.
-GCLOUD = shutil.which('gcloud')
+# Capture the real CLI before LokiFixture adds its authentication stubs to PATH,
+# skipping any installed Loki launcher.
+GCLOUD = native_command(module, 'gcloud', os.environ)
 
 
 class GoogleConfigurationTests(LokiFixture):

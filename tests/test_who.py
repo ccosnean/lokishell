@@ -62,9 +62,11 @@ class WhoTests(LokiFixture):
         common = '''import os, sys
 from pathlib import Path
 p = Path(os.environ['LOKI_HOME']) / 'profiles' / 'personal'
-assert os.environ['LOKI_PROFILE'] == 'personal'
-assert os.environ['GOOGLE_APPLICATION_CREDENTIALS'] == str(p / 'gcloud/application_default_credentials.json')
 name = Path(sys.argv[0]).name
+# Loki variables never reach tools; Google credentials reach only Google tools.
+assert 'LOKI_PROFILE' not in os.environ
+adc = os.environ['GOOGLE_APPLICATION_CREDENTIALS']
+assert adc == (str(p / 'gcloud/application_default_credentials.json') if name in ('firebase', 'gcloud') else '/wrong/adc')
 owned = {'firebase': 'XDG_CONFIG_HOME', 'gcloud': 'CLOUDSDK_CONFIG', 'gh': 'GH_TOKEN',
          'claude': 'CLAUDE_CONFIG_DIR', 'codex': 'CODEX_HOME'}
 expected = {'XDG_CONFIG_HOME': str(p / 'xdg'), 'CLOUDSDK_CONFIG': str(p / 'gcloud'),
@@ -176,7 +178,7 @@ print('Logged in as selected@example.invalid\n\nOther available accounts\n - glo
     def test_explicit_persona_checks_its_own_environment_and_disabled_probes_do_not_run(self):
         self.custom('[who]\ncommand=["acme", "{persona}"]\n')
         self.run_loki('--profile', 'work', 'tools', 'install', 'acme')
-        self.stub('acme', "import os, sys\nassert os.environ['LOKI_PROFILE'] == sys.argv[1]\nprint(os.environ['LOKI_PROFILE'] + '@example.invalid')\n")
+        self.stub('acme', "import sys\nprint(sys.argv[1] + '@example.invalid')\n")
         self.assertEqual(self.who('--profile', 'work')['tools'][0]['account'], 'work@example.invalid')
         self.assertEqual(self.who()['tools'][0]['account'], 'personal@example.invalid')
         self.run_loki('tools', 'remove', 'acme')

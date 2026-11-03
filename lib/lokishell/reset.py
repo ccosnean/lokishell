@@ -2,7 +2,6 @@
 import os
 from pathlib import Path
 import shutil
-import subprocess
 import sys
 
 import click
@@ -42,6 +41,7 @@ def reset_plan(core):
     shells = set(settings.get('shell_files', [])) | {
         str(home / '.zshenv'), str(home / '.zshrc'), str(home / '.bashrc'), str(home / '.bash_profile'),
         str(zhome / '.zshenv'), str(zhome / '.zshrc')}
+    # Folders linked before launchers existed may still carry a Loki .envrc block.
     paths = {Path(folder) / '.envrc' for folder in settings.get('folders', {})}
     paths.update(Path(path) for path in shells)
     edits = []
@@ -98,19 +98,6 @@ def reset(core):
     if failures:
         raise click.ClickException('Reset stopped after some logouts failed. Configuration is retained so you can retry: '
                                    +', '.join(failures))
-    # Revoke direnv trust while the original .envrc contents still exist.
-    trusted_paths = [path for path, _, _ in edits if path.name == '.envrc']
-    trusted_paths += [core.profile_dir(persona) / '.envrc' for persona in personas]
-    for path in trusted_paths:
-        if path.is_file() and shutil.which('direnv'):
-            result = subprocess.run(['direnv', 'deny', str(path.parent)], capture_output=True,
-                                    text=True, env=core.baseline_environment())
-            # Older direnv returns ENOENT when an edited .envrc has no approval.
-            # That is already denied; actual permission/storage failures must stop reset.
-            absent = ('remove ' in result.stderr and '/allow/' in result.stderr
-                      and 'no such file or directory' in result.stderr)
-            if result.returncode and not absent:
-                raise click.ClickException(f'Could not remove direnv approval for {path}: {result.stderr.strip()}')
     for path, previous, remaining in edits:
         if remaining or str(path) not in core.settings().get('created_setup_files', []):
             setup_files.write(core, path, remaining, previous)
@@ -119,6 +106,5 @@ def reset(core):
     if storage.exists():
         shutil.rmtree(storage)
     click.echo('LokiShell reset. All managed personas and data were removed.')
-    click.echo('Loaded Loki hooks unload on their next refresh, immediately when run through the loki shell function.')
-    click.echo('Other open terminals unload at their next prompt or directory change. LokiShell stays installed.')
-    click.echo('Preserved .envrc files may need direnv allow.')
+    click.echo('Open terminals keep a now-empty launcher directory on PATH until restarted; commands run natively.')
+    click.echo('LokiShell stays installed.')

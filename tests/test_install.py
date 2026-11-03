@@ -76,11 +76,12 @@ class InstallerTests(unittest.TestCase):
         store = self.base / 'personas'
         env = {key: value for key, value in os.environ.items() if not key.startswith('LOKI_')}
         env.update(LOKI_HOME=str(store), XDG_CONFIG_HOME=str(self.base / 'independent-config'),
-                   DIRENV_CONFIG=str(self.base / 'direnv'), PATH=str(fake) + os.pathsep + env['PATH'])
-        for args in [('create', 'test'), ('--profile', 'test', 'tools', 'install', 'firebase')]:
+                   PATH=str(fake) + os.pathsep + env['PATH'])
+        for args in [('use', 'test', '--global', '--no-shell'), ('--profile', 'test', 'tools', 'install', 'firebase')]:
             subprocess.run([str(entry), *args], env=env, check=True, capture_output=True)
-        result = subprocess.run(['/bin/sh', '-c', 'eval "$("$1" _env test)"; printf "%s\\n" "$XDG_CONFIG_HOME"; firebase', 'sh', str(entry)],
-                                env=env, check=True, capture_output=True, text=True)
+        env['PATH'] = str(store / 'bin') + os.pathsep + env['PATH']
+        result = subprocess.run(['/bin/sh', '-c', 'printf "%s\\n" "$XDG_CONFIG_HOME"; firebase'],
+                                cwd=self.base, env=env, check=True, capture_output=True, text=True)
         self.assertEqual(result.stdout.splitlines(), [str(self.base / 'independent-config'), str(store / 'profiles/test/xdg')])
         self.assertFalse((self.prefix / '.zshrc').exists())
 
@@ -188,8 +189,8 @@ class InstallerTests(unittest.TestCase):
 
     def test_missing_prerequisite_fails_without_creating_installation(self):
         with patch.object(sys, 'argv', ['install.sh', '--prefix', str(self.prefix)]), \
-             patch.object(installer.shutil, 'which', side_effect=lambda command: '/usr/bin/curl' if command == 'curl' else None):
-            with self.assertRaisesRegex(ValueError, 'direnv is required'):
+             patch.object(installer.shutil, 'which', return_value=None):
+            with self.assertRaisesRegex(ValueError, 'curl is required'):
                 installer.main()
         self.assertFalse(self.prefix.exists())
 

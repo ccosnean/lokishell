@@ -34,40 +34,41 @@ class ToolTests(LokiFixture):
         self.assertEqual(values['OPENAI_API_KEY'],'wrong-inherited-key')
         self.assertFalse((self.directory('personal')/'codex').exists())
 
-    def test_selective_enable_and_switch_restore_unmanaged_environment(self):
+    def test_selective_enable_leaves_other_personas_and_commands_untouched(self):
         self.run_loki('tools','install','github')
         self.run_loki('--profile','work','tools','install','firebase')
         (self.directory('personal')/'auth/github-token').write_text('fictional-personal')
-        probe='import os,json; print(json.dumps({k:os.environ.get(k) for k in ["GH_TOKEN","GH_CONFIG_DIR","XDG_CONFIG_HOME","OPENAI_API_KEY","LOKI_PROFILE"]}))'
-        first=json.loads(self.run_in_persona('personal','python3','-c',probe).stdout)
-        self.assertEqual(first['GH_TOKEN'],'wrong-inherited-token')
-        result=self.run_in_persona('personal','bash','--noprofile','--norc','-c',
-                                  'loki_test_env="$("$1" _env work)"; eval "$loki_test_env"; python3 -c "$2"',
-                                  'bash',str(LOKI),probe)
-        switched=json.loads(result.stdout)
-        self.assertEqual(switched['GH_TOKEN'],'wrong-inherited-token')
-        self.assertEqual(switched['GH_CONFIG_DIR'], self.env.get('GH_CONFIG_DIR'))
-        self.assertEqual(switched['XDG_CONFIG_HOME'],self.env['XDG_CONFIG_HOME'])
-        self.assertEqual(switched['OPENAI_API_KEY'],'wrong-inherited-key')
+        keys=['GH_TOKEN','GH_CONFIG_DIR','XDG_CONFIG_HOME','OPENAI_API_KEY']
+        personal=json.loads(self.run_in_persona('personal','gh','loki-test-env',*keys).stdout)
+        self.assertEqual(personal['GH_TOKEN'],'fictional-personal')
+        self.assertEqual(personal['XDG_CONFIG_HOME'],self.env['XDG_CONFIG_HOME'])
+        # work has no GitHub integration: its gh runs exactly as without Loki.
+        work=json.loads(self.run_in_persona('work','gh','loki-test-env',*keys).stdout)
+        self.assertEqual(work,{key:self.env.get(key) for key in keys})
+        probe='import os,json; print(json.dumps({k:os.environ.get(k) for k in '+repr(keys)+'}))'
+        self.assertEqual(json.loads(self.run_in_persona('personal','python3','-c',probe).stdout),
+                         {key:self.env.get(key) for key in keys})
 
     @unittest.skipUnless(shutil.which('zsh'), 'zsh not available')
-    def test_interactive_folder_switch_and_tool_removal_restore_original_environment(self):
+    def test_interactive_folder_switch_and_tool_removal_never_touch_the_shell(self):
         self.run_loki('tools','install','github')
         self.run_loki('--profile','work','tools','install','firebase')
         (self.directory('personal')/'auth/github-token').write_text('fictional-personal')
         dot=self.base/'tool-switch-zdot'; dot.mkdir()
         (dot/'.zshenv').write_text(self.run_loki('hook','zsh').stdout)
-        script=('echo "first=$GH_TOKEN"; cd '+str(self.projects['work'])+'; '
-                'echo "second=$GH_TOKEN"; echo "work=$XDG_CONFIG_HOME"; '
-                'loki tools remove firebase; echo "google=${CLOUDSDK_AUTH_ACCESS_TOKEN-unset}"; '
-                'cd '+str(self.base)+'; echo "back=$GH_TOKEN"')
+        script=('gh loki-test-env GH_TOKEN; cd '+str(self.projects['work'])+'; '
+                'gh loki-test-env GH_TOKEN; firebase loki-test-env XDG_CONFIG_HOME; '
+                +str(LOKI)+' tools remove firebase >/dev/null; firebase loki-test-env XDG_CONFIG_HOME; '
+                'cd '+str(self.base)+'; gh loki-test-env GH_TOKEN; '
+                'echo "{\\"shell\\": \\"$GH_TOKEN $XDG_CONFIG_HOME\\"}"')
         result=subprocess.run(['zsh','-c',script],cwd=self.projects['personal'],
                               env=dict(self.env,ZDOTDIR=str(dot)),check=True,text=True,capture_output=True)
-        self.assertIn('first=wrong-inherited-token',result.stdout)
-        self.assertIn('second=wrong-inherited-token',result.stdout)
-        self.assertIn('work='+self.env['XDG_CONFIG_HOME'],result.stdout)
-        self.assertIn('google=wrong-inherited-token',result.stdout)
-        self.assertIn('back=wrong-inherited-token',result.stdout)
+        rows=[json.loads(line) for line in result.stdout.splitlines()]
+        self.assertEqual(rows,[{'GH_TOKEN':'fictional-personal'},{'GH_TOKEN':'wrong-inherited-token'},
+                               {'XDG_CONFIG_HOME':str(self.directory('work')/'xdg')},
+                               {'XDG_CONFIG_HOME':self.env['XDG_CONFIG_HOME']},
+                               {'GH_TOKEN':'fictional-personal'},
+                               {'shell':'wrong-inherited-token '+self.env['XDG_CONFIG_HOME']}])
 
     def test_local_tool_can_be_installed_configured_logged_in_and_cleaned_without_core_changes(self):
         definition=self.base/'acme'; definition.mkdir()
@@ -75,6 +76,8 @@ class ToolTests(LokiFixture):
 id = "acme"
 name = "Acme"
 description = "Test integration contributed as one definition"
+[cli]
+command = "acme"
 [env]
 unset = ["ACME_TOKEN"]
 [env.set]
@@ -91,7 +94,8 @@ files = ["acme/token"]
         self.run_loki('tools','configure','acme','--set','region=eu')
         self.run_loki('add','acme')
         self.assertEqual((self.directory('personal')/'acme/token').read_text(),'fictional')
-        result=self.run_in_persona('personal','python3','-c','import os; print(os.environ["ACME_REGION"])')
+        acme=self.fake/'acme'; acme.write_text('#!/bin/sh\nprintf "%s\\n" "$ACME_REGION"\n'); acme.chmod(0o755)
+        result=self.run_in_persona('personal','acme')
         self.assertEqual(result.stdout.strip(),'eu')
         self.run_loki('tools','remove','acme')
         self.assertTrue((self.directory('personal')/'acme/token').exists())
@@ -136,7 +140,7 @@ XDG_CONFIG_HOME="{profile}/different"
 ''')
         failed=self.run_loki('tools','install','--from',str(definition),check=False)
         self.assertNotEqual(failed.returncode,0)
-        self.assertIn('requires env.scope = "process"',failed.stderr)
+        self.assertIn('need cli.command',failed.stderr)
         self.assertNotIn('conflict',json.loads((self.directory('personal')/'profile.json').read_text())['tools'])
 
     def test_invalid_definition_cannot_escape_profile_or_replace_builtin_silently(self):

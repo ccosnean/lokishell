@@ -17,11 +17,10 @@ class CommandTests(LokiFixture):
 
     def test_create_does_not_select_and_use_without_name_uses_global(self):
         before = json.loads((self.store / 'settings.json').read_text())
-        pointer = (self.projects['personal'] / '.envrc').read_text()
         self.run_loki('create', 'new-persona')
         self.assertTrue((self.directory('new-persona') / 'profile.json').is_file())
         self.assertEqual(before, json.loads((self.store / 'settings.json').read_text()))
-        self.assertEqual(pointer, (self.projects['personal'] / '.envrc').read_text())
+        self.assertEqual(list(self.projects['personal'].iterdir()), [])  # use never writes into projects
         self.run_loki('use', '--no-shell', cwd=self.projects['work'])
         self.assertEqual(json.loads(self.run_loki('status', cwd=self.projects['work']).stdout)['profile'], 'personal')
         self.run_loki('use', 'new-persona', '--global', '--no-shell')
@@ -141,7 +140,6 @@ class CommandTests(LokiFixture):
             self.assertNotEqual(result.exit_code, 0, result.output)
             self.assertEqual(token.read_text(), 'fictional')
             self.assertEqual((self.store / 'settings.json').read_bytes(), settings)
-            self.assertTrue((self.projects['personal'] / '.envrc').is_file())
             self.assertIn('Agent sessions/history', result.output)
 
     def test_reset_removes_all_managed_state_and_only_its_setup_blocks(self):
@@ -162,8 +160,9 @@ class CommandTests(LokiFixture):
         # Reset also removes duplicate blocks left by older/manual setup.
         zshenv = fake_home / '.zshenv'
         zshenv.write_text(zshenv.read_text() * 2)
+        # A pointer left by a direnv-era Loki is removed; the user's content stays.
         pointer = self.projects['personal'] / '.envrc'
-        pointer.write_text(original + pointer.read_text())
+        pointer.write_text(original + '# BEGIN lokishell\n# profile: personal\n# END lokishell\n')
         project_file = self.projects['personal'] / 'keep.txt'
         project_file.write_text('keep')
         result = self.reset_cli('y\nRESET LOKISHELL\n')
@@ -184,7 +183,7 @@ class CommandTests(LokiFixture):
     def test_reset_refuses_linked_setup_before_erasing_credentials(self):
         pointer = self.projects['work'] / '.envrc'
         target = self.base / 'outside-envrc'
-        pointer.rename(target)
+        target.write_text('# BEGIN lokishell\n# profile: personal\n# END lokishell\n')
         pointer.symlink_to(target)
         result = self.reset_cli('y\nRESET LOKISHELL\n')
         self.assertNotEqual(result.exit_code, 0)
@@ -200,16 +199,3 @@ class CommandTests(LokiFixture):
         self.assertNotEqual(result.exit_code, 0)
         self.assertIn('Configuration is retained', result.output)
         self.assertTrue((self.store / 'settings.json').exists())
-        self.assertTrue((self.projects['personal'] / '.envrc').exists())
-
-    def test_reset_handles_old_direnv_missing_approvals_but_not_permission_errors(self):
-        real_run = subprocess.run
-        for message, expected in [('permission denied', 1), ('no such file or directory', 0)]:
-            def run(command, **kwargs):
-                if command[:2] == ['direnv', 'deny']:
-                    return subprocess.CompletedProcess(command, 1, '', f'direnv: error remove /tmp/allow/hash: {message}')
-                return real_run(command, **kwargs)
-            with patch('lokishell.reset.subprocess.run', side_effect=run):
-                result = self.reset_cli('y\nRESET LOKISHELL\n')
-            self.assertEqual(result.exit_code, expected, result.output)
-            self.assertEqual(self.store.exists(), bool(expected))

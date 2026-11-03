@@ -312,45 +312,14 @@ def hook_command(shell):
     click.echo(core.hook(shell), nl=False)
 
 
-def emit_environment(name):
-    if name:
-        from .dispatch import ensure_prepared
-        catalog = core.registry()
-        ensure_prepared(core, catalog, catalog.roots(core.read_config(name)))
-    remove, values = core.changes(name)
-    for key in sorted(remove):
-        click.echo('unset '+key)
-    for key, value in values.items():
-        click.echo('export '+key+'='+shlex.quote(value))
-
-
 @main.command('_run-command', hidden=True, context_settings={'ignore_unknown_options': True, 'allow_interspersed_args': False})
+@click.option('--home', help='Store that wrote the launcher.')
 @click.argument('command')
 @click.argument('args', nargs=-1, type=click.UNPROCESSED)
-def run_command(command, args):
+def run_command(home, command, args):
+    # Launchers normally take the fast path in entrypoint(); this serves older launchers.
     from .dispatch import run
-    run(core, command, args)
-
-
-@main.command('_env', hidden=True)
-@click.argument('persona')
-def env_command(persona):
-    emit_environment(persona)
-
-
-@main.command('_effective-env', hidden=True)
-@click.option('--shell', type=click.Choice(['zsh', 'bash']))
-@click.option('--session', 'previous_session', default='')
-def effective_env_command(shell, previous_session):
-    from .shell import session
-    current_session = session(core)
-    if shell and previous_session and previous_session != current_session:
-        emit_environment(None)
-        click.echo('_loki_unload')
-        return
-    emit_environment(core.effective()[0])
-    if shell:
-        click.echo('_loki_session='+shlex.quote(current_session))
+    run(core, home or str(core.root()), command, args)
 
 
 @main.command('_tool', hidden=True)

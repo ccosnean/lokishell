@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 """LokiShell: folder-selected account environments for command-line tools."""
-import base64
 from contextlib import contextmanager
 import fcntl
 import json
@@ -8,16 +7,17 @@ import os
 from pathlib import Path
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
 import time
 import uuid
 
-from .registry import Registry, Context, ENV_NAME
+from .registry import Registry, Context
 from . import setup_files
 
-VERSION = '0.7.1'
+VERSION = '0.8.0'
 BEGIN, END = '# BEGIN lokishell', '# END lokishell'
 NAME = re.compile(r'^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$')
 
@@ -109,22 +109,17 @@ def git_context():
 
 
 def effective():
+    """Resolve the persona for the current directory, like a version manager does per command."""
     value = settings()
     current = Path.cwd().resolve()
-    context = git_context()
+    # Only ask Git when a repository default could apply; launchers run on every git call.
+    context = git_context() if value.get('repositories') else None
     for directory in (current, *current.parents):
         if str(directory) in value['folders']:
             persona = value['folders'][str(directory)]
             if persona is None:
                 return value['global_persona'], 'global (folder override removed)', directory
             return persona, 'folder', directory
-        path = directory / '.envrc'
-        if path.is_file():
-            found = block(setup_files.read(path))
-            if found:
-                match = re.search(r'^# profile: ([^\r\n]+)\r?$', found.group(), re.M)
-                if match:
-                    return match.group(1), 'folder', directory
         if context and directory == context[1] and str(context[0]) in value['repositories']:
             return value['repositories'][str(context[0])], 'repository/worktree', context[1]
     return value['global_persona'], 'global', None
@@ -176,85 +171,24 @@ def create_profile(name):
         with edit_profile(name) as value:
             value['tools'] = catalog.legacy_roots()
     catalog.prepare(core_api(), name, catalog.roots(read_config(name)))
-    envrc = (f'watch_file {shlex.quote(str(directory / "profile.json"))} '
-              f'{shlex.quote(str(directory / ".revision"))}\n'
-              f'eval "$({shlex.quote(executable())} _env {shlex.quote(name)})"\n')
-    write(directory / 'env.sh', envrc)
-    write(directory / '.envrc', f'source_env {shlex.quote(str(directory / "env.sh"))}\n')
     return directory
 
 
-def previous_environment(variable='LOKI_ENV_STATE'):
-    encoded = os.environ.get(variable)
-    if not encoded:
-        return {}
-    try:
-        value = json.loads(base64.urlsafe_b64decode(encoded).decode())
-        if not isinstance(value, dict) or any(not ENV_NAME.fullmatch(key) or
-                (item is not None and not isinstance(item, str)) for key, item in value.items()):
-            raise ValueError('invalid environment snapshot')
-        return value
-    except (ValueError, UnicodeError, TypeError) as error:
-        raise ValueError('Invalid Loki environment snapshot; open a fresh terminal.') from error
-
-
 def baseline_environment():
-    baseline = dict(os.environ)
-    if path := os.environ.get('LOKI_SHIM_PATH'):
-        baseline['PATH'] = os.pathsep.join(part for part in baseline.get('PATH', '').split(os.pathsep) if part != path)
-    baseline.pop('LOKI_ENV_STATE', None)
-    baseline.pop('LOKI_ENV_APPLIED', None)
-    applied = previous_environment('LOKI_ENV_APPLIED')
-    for key, value in previous_environment().items():
-        # direnv or the user may have supplied a new value since our last
-        # refresh. Restore only the values that are still ours to restore.
-        if key in applied and baseline.get(key) != applied[key]:
-            continue
-        if value is None:
-            baseline.pop(key, None)
-        else:
-            baseline[key] = value
-    return baseline
+    """The caller's environment. Loki never edits the shell, so there is nothing to undo."""
+    return dict(os.environ)
 
 
 def environment(name, tools=None):
+    """Environment for one launched command: the caller's values plus that tool's persona overrides.
+
+    Only the integrations owning the command contribute; everything else passes through untouched.
+    """
     baseline = baseline_environment()
-    if name is None:
+    if name is None or not tools:
         return baseline
-    catalog = registry()
-    remove, values = catalog.compose(core_api(), name, baseline, shell=True)
-    if tools is not None:
-        scoped_remove, scoped_values = catalog.compose(core_api(), name, baseline, names=tools)
-        remove |= scoped_remove
-        values.update(scoped_values)
-    values.update({'LOKI_HOME': str(root()), 'LOKI_PROFILE': name,
-                   'LOKI_PYTHON': sys.executable, 'LOKI_EXECUTABLE': executable(),
-                   'DIRENV_CONFIG': baseline.get('DIRENV_CONFIG', str(Path.home() / '.config/direnv'))})
-    owned = remove | set(values)
-    snapshot = {key: baseline.get(key) for key in owned}
-    result = {**{key: value for key, value in baseline.items() if key not in remove}, **values}
-    directory = root() / 'bin'
-    check_storage_path(directory)
-    if directory.is_dir():
-        from .dispatch import without_launchers
-        result['PATH'] = str(directory) + os.pathsep + without_launchers(core_api(), baseline.get('PATH', os.defpath), os.environ)
-        result['LOKI_SHIM_PATH'] = str(directory)
-        snapshot['LOKI_SHIM_PATH'] = None
-    result['LOKI_ENV_STATE'] = base64.urlsafe_b64encode(json.dumps(snapshot).encode()).decode()
-    applied = {key: result.get(key) for key in snapshot}
-    result['LOKI_ENV_APPLIED'] = base64.urlsafe_b64encode(json.dumps(applied).encode()).decode()
-    return result
-
-
-def changes(name):
-    result = environment(name)
-    keys = set(previous_environment()) | {'LOKI_ENV_STATE', 'LOKI_ENV_APPLIED'}
-    if os.environ.get('LOKI_SHIM_PATH') or result.get('LOKI_SHIM_PATH'):
-        keys.add('PATH')
-    if name is not None:
-        # Snapshot keys describe exactly what this persona owns; unsupported tools are untouched.
-        keys.update(json.loads(base64.urlsafe_b64decode(result['LOKI_ENV_STATE']).decode()))
-    return {key for key in keys if key not in result}, {key: result[key] for key in keys if key in result}
+    remove, values = registry().compose(core_api(), name, baseline, names=tools)
+    return {**{key: value for key, value in baseline.items() if key not in remove}, **values}
 
 
 def add(name, services, options=None):
@@ -317,31 +251,15 @@ def choose(explicit=None):
 
 
 def bind_folder(name, no_shell=False):
-    directory = create_profile(name)
-    path = Path.cwd() / '.envrc'
-    if path.is_symlink():
-        raise ValueError('Refusing to replace a symlinked .envrc.')
-    existed = path.exists()
-    previous = setup_files.read(path) if existed else ''
-    match = block(previous)
-    content = (f'{BEGIN}\n# profile: {name}\nexport LOKI_HOME={shlex.quote(str(root()))}\n'
-               f'source_env {shlex.quote(str(directory / "env.sh"))}\n{END}\n')
-    if match:
-        updated = previous[:match.start()] + content + previous[match.end():]
-    else:
-        updated = previous + ('\n' if previous and not previous.endswith('\n') else '') + content
-    setup_files.write(core_api(), path, updated, previous)
+    # The assignment lives only in Loki's store; project files are never touched.
+    create_profile(name)
     context = git_context()
     with edit_settings() as value:
-        if not existed:
-            value['created_setup_files'] = list(dict.fromkeys([*value.get('created_setup_files', []), str(path)]))
         value['folders'][str(Path.cwd().resolve())] = name
         if context and context[1] == Path.cwd().resolve():
             common, top = context
             if str(common) not in value['repositories'] or common == top / '.git':
                 value['repositories'][str(common)] = name
-    subprocess.run(['direnv', 'allow', str(Path.cwd())], check=True)
-    subprocess.run(['direnv', 'allow', str(directory)], check=True)
     if not no_shell:
         install_shell()
     print(f'{Path.cwd()} → {name}')
@@ -374,14 +292,17 @@ def install_shell():
     # Setup is an explicit write operation. Prepare every existing persona,
     # including disabled tools whose shared launchers may still be on PATH.
     for config_path in sorted((root() / 'profiles').glob('*/profile.json')):
-        config = read_config(config_path.parent.name)
+        name = config_path.parent.name
+        config = read_config(name)
+        catalog.prepare(core_api(), name, catalog.roots(config))
         prepare(core_api(), catalog, list(dict.fromkeys([
             *catalog.roots(config), *config.get('managed_tools', [])])))
+    migrate_legacy()
     home = Path.home()
     zhome = Path(os.environ.get('ZDOTDIR', home)).expanduser()
     files = [zhome / '.zshenv', zhome / '.zshrc'] if shell == 'zsh' else [home / '.bashrc', home / '.bash_profile']
-    line = f'eval "$({shlex.quote(executable())} hook {shell})"\n'
-    content = f'{BEGIN}\n{line}{END}\n'
+    # Static text: shells start without running Loki, and nothing hooks prompts or cd.
+    content = f'{BEGIN}\n{path_line()}{END}\n'
     for path in files:
         existed = path.exists()
         previous = setup_files.read(path) if existed else ''
@@ -402,31 +323,56 @@ def install_shell():
     print(f'Shell integration installed for {shell}. Open a fresh terminal once if this shell has not loaded it.')
 
 
+def path_line():
+    """Move the launcher directory to the front of PATH, after Homebrew/path_helper reorder it."""
+    directory = shlex.quote(str(root() / 'bin'))
+    return (f'_loki_bin={directory}; PATH=":$PATH:"; PATH="${{PATH//":$_loki_bin:"/:}}"; '
+            'PATH="${PATH#:}"; PATH="${PATH%:}"; export PATH="$_loki_bin${PATH:+:$PATH}"; unset _loki_bin\n')
+
+
+def remove_legacy_envrc(path):
+    """Strip a pre-launcher Loki block from a project .envrc, keeping the user's own content."""
+    if not path.is_file() or path.is_symlink():
+        return
+    text = setup_files.read(path)
+    found = block(text)
+    if not found:
+        return
+    remaining = text[:found.start()] + text[found.end():]
+    if remaining.strip() or str(path) not in settings().get('created_setup_files', []):
+        setup_files.write(core_api(), path, remaining, text)
+        # What remains was already trusted; editing it would otherwise leave it "blocked".
+        if shutil.which('direnv'):
+            subprocess.run(['direnv', 'allow', str(path.parent)], capture_output=True)
+    else:
+        setup_files.remove(core_api(), path, text)
+    with edit_settings() as value:
+        value['created_setup_files'] = [item for item in value.get('created_setup_files', []) if item != str(path)]
+
+
+def migrate_legacy():
+    """Remove direnv-era files: project .envrc blocks and per-persona env.sh/.envrc."""
+    value = settings()
+    for folder in [*value.get('folders', {})]:
+        remove_legacy_envrc(Path(folder) / '.envrc')
+    for directory in sorted((root() / 'profiles').glob('*')):
+        for name in ('env.sh', '.envrc'):
+            path = directory / name
+            check_storage_path(path)
+            path.unlink(missing_ok=True)
+
+
 
 
 
 
 def clean(name, globally=False):
     if not globally:
-        path = Path.cwd() / '.envrc'
-        if path.is_symlink():
-            raise ValueError('Refusing to replace a symlinked .envrc.')
         active, source, origin = effective()
         if active != name or origin != Path.cwd().resolve():
             raise ValueError('Run clean from the linked folder or worktree root. Nothing changed.')
-        text = setup_files.read(path) if path.exists() else ''
-        found = block(text)
-        if found and not re.search(rf'(?m)^# profile: {re.escape(name)}\r?$', found.group()):
-            raise ValueError('This folder has no matching LokiShell pointer. Nothing changed.')
-        if found:
-            remaining = text[:found.start()] + text[found.end():]
-            if remaining or str(path) not in settings().get('created_setup_files', []):
-                setup_files.write(core_api(), path, remaining, text)
-                subprocess.run(['direnv', 'allow', str(Path.cwd())], check=True)
-            else:
-                setup_files.remove(core_api(), path, text)
+        remove_legacy_envrc(Path.cwd() / '.envrc')
         with edit_settings() as value:
-            value['created_setup_files'] = [item for item in value.get('created_setup_files', []) if item != str(path)]
             # This opt-out keeps repository inheritance active for the other worktrees.
             value['folders'][str(Path.cwd().resolve())] = None
         print(f'Unlinked this folder. Shared {name} logins and other folders are unchanged.')
@@ -452,5 +398,12 @@ def key_values(items):
 
 def entrypoint():
     os.umask(0o077)
+    # Launchers run on every git/gh/claude call: skip Click and the command table.
+    if sys.argv[1:2] == ['_run-command'] and len(sys.argv) >= 5 and sys.argv[2] == '--home':
+        from .dispatch import run
+        try:
+            run(core_api(), sys.argv[3], sys.argv[4], sys.argv[5:])
+        except ValueError as error:
+            sys.exit(f'loki: {error}')
     from .commands import main
     main(prog_name='loki')

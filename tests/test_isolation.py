@@ -1,11 +1,8 @@
 """Process boundaries and preservation of files owned by the user."""
-import base64
 import io
 import json
 import os
 from pathlib import Path
-import shlex
-import shutil
 import stat
 import subprocess
 import sys
@@ -75,60 +72,55 @@ sys.exit(7)
                                               'XDG_CONFIG_HOME', 'FIREBASE_TOKEN').stdout)
         self.assertEqual(values, {key: self.env[key] for key in values})
 
-    def test_git_uses_persona_identity_without_recursion_or_shell_git_overrides(self):
-        self.run_loki('tools', 'install', 'github')
+    def test_git_layers_persona_identity_under_repository_and_explicit_settings(self):
+        home = self.base / 'git-home'
+        home.mkdir()
+        (home / '.gitconfig').write_text('[alias]\n    who = config user.email\n[user]\n    email = global@example.invalid\n')
+        env = dict(self.env, HOME=str(home))
+        self.run_loki('tools', 'install', 'github', env=env)
         self.run_loki('tools', 'configure', 'github', '--set', 'git_name=Persona Test',
-                      '--set', 'git_email=persona@example.invalid')
-        env = dict(self.env, GIT_AUTHOR_NAME='Independent Author')
-        result = self.run_in_persona('personal', 'git', 'var', 'GIT_AUTHOR_IDENT', env=env)
-        self.assertTrue(result.stdout.startswith('Persona Test <persona@example.invalid>'))
-        result = self.run_in_persona('personal', sys.executable, '-c',
-                                    'import os; print(os.environ["GIT_AUTHOR_NAME"])', env=env)
-        self.assertEqual(result.stdout.strip(), 'Independent Author')
-        self.assertEqual(json.loads(self.run_in_persona('personal', str(LOKI), 'status').stdout)['profile'], 'personal')
+                      '--set', 'git_email=persona@example.invalid', env=env)
+        repo = self.projects['personal']
+        subprocess.run(['git', 'init', '-q', str(repo)], check=True)
+        # The persona default beats the global email, and global aliases keep working.
+        self.assertEqual(self.run_in_persona('personal', 'git', 'who', env=env).stdout.strip(), 'persona@example.invalid')
+        # Explicit variables win, as with plain Git.
+        explicit = dict(env, GIT_AUTHOR_NAME='Independent Author')
+        result = self.run_in_persona('personal', 'git', 'var', 'GIT_AUTHOR_IDENT', env=explicit)
+        self.assertTrue(result.stdout.startswith('Independent Author <persona@example.invalid>'), result.stdout)
+        # Repository config wins over the persona default.
+        self.run_in_persona('personal', 'git', 'config', 'user.email', 'repo@example.invalid', env=env)
+        self.assertEqual(self.run_in_persona('personal', 'git', 'who', env=env).stdout.strip(), 'repo@example.invalid')
+        # The persona token is scoped to github.com; other hosts keep the user's helpers.
+        helpers = self.run_in_persona('personal', 'git', 'config', '--get-urlmatch', 'credential.helper',
+                                      'https://example.invalid', env=env, check=False)
+        self.assertNotIn('_tool github credential', helpers.stdout)
+        github = self.run_in_persona('personal', 'git', 'config', '--get-urlmatch', 'credential.helper',
+                                     'https://github.com', env=env)
+        self.assertIn('_tool github credential', github.stdout)
 
-    def test_adc_is_an_explicit_sdk_opt_in_and_restores_new_direnv_values(self):
-        self.run_loki('tools', 'install', 'firebase', 'gcloud')
-        with patch.dict(os.environ, self.env, clear=True):
-            enabled = module.environment('personal')
-        self.assertEqual(enabled['GOOGLE_APPLICATION_CREDENTIALS'], '/wrong/adc')
-        self.run_loki('tools', 'install', 'adc')
-        with patch.dict(os.environ, self.env, clear=True):
-            enabled = module.environment('personal')
-        self.assertEqual(enabled['GOOGLE_APPLICATION_CREDENTIALS'], str(self.directory('personal') / 'gcloud/application_default_credentials.json'))
-        self.run_loki('tools', 'remove', 'adc')
-        with patch.dict(os.environ, enabled, clear=True):
-            restored = module.environment('personal')
-        self.assertEqual(restored['GOOGLE_APPLICATION_CREDENTIALS'], '/wrong/adc')
-        enabled['GOOGLE_APPLICATION_CREDENTIALS'] = '/another-project/adc.json'
-        with patch.dict(os.environ, enabled, clear=True):
-            switched = module.environment('work')
-        self.assertEqual(switched['GOOGLE_APPLICATION_CREDENTIALS'], '/another-project/adc.json')
+    def test_launcher_survives_a_foreign_launcher_directory_without_recursing(self):
+        # Another store's launchers (e.g. a real install) on PATH must not be mistaken for git.
+        self.run_loki('tools', 'install', 'github')
+        foreign = self.base / 'foreign-store'
+        foreign_env = dict(self.env, LOKI_HOME=str(foreign))
+        self.run_loki('use', 'personal', '--global', '--no-shell', env=foreign_env)
+        self.run_loki('tools', 'install', 'github', env=foreign_env)
+        repo = self.projects['personal']
+        subprocess.run(['git', 'init', '-q', str(repo)], check=True)
+        self.run_loki('use', 'personal', '--no-shell', cwd=repo)
+        env = dict(self.env, PATH=str(foreign / 'bin') + os.pathsep + self.env['PATH'])
+        result = self.run_in_persona('personal', 'git', 'rev-parse', '--is-inside-work-tree', env=env, check=False)
+        self.assertEqual((result.returncode, result.stdout.strip()), (0, 'true'), result.stderr)
 
-    def test_adc_restoration_across_real_direnv_folder_switches(self):
-        for name in ('personal', 'work'):
-            path = self.projects[name] / '.envrc'
-            path.write_text(f'export GOOGLE_APPLICATION_CREDENTIALS=/independent/{name}.json\n')
-            self.run_loki('use', name, '--no-shell', cwd=self.projects[name])
-        self.run_loki('tools', 'install', 'adc')
-        for shell in ('zsh', 'bash'):
-            executable = shutil.which(shell)
-            if not executable:
-                continue
-            with self.subTest(shell=shell):
-                self.run_loki('tools', 'install', 'adc')
-                persona_adc = str(self.directory('personal') / 'gcloud/application_default_credentials.json')
-                script = f'eval "$({shlex.quote(str(LOKI))} hook {shell})"\n'
-                script += f'[[ $GOOGLE_APPLICATION_CREDENTIALS == {shlex.quote(persona_adc)} ]] || exit 1\n'
-                script += f'cd {shlex.quote(str(self.projects["work"]))}\n'
-                script += '[[ $GOOGLE_APPLICATION_CREDENTIALS == /independent/work.json ]] || exit 2\n'
-                script += f'cd {shlex.quote(str(self.projects["personal"]))}\n'
-                script += f'[[ $GOOGLE_APPLICATION_CREDENTIALS == {shlex.quote(persona_adc)} ]] || exit 3\n'
-                script += 'loki tools remove adc\n[[ $GOOGLE_APPLICATION_CREDENTIALS == /independent/personal.json ]] || exit 4\n'
-                args = [executable, '-df', '-c', script] if shell == 'zsh' else [executable, '--noprofile', '--norc', '-c', script]
-                result = subprocess.run(args, cwd=self.projects['personal'], env=self.env,
-                                        capture_output=True, text=True, timeout=20)
-                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+    def test_adc_applies_to_google_commands_not_the_shell(self):
+        self.run_loki('tools', 'install', 'gcloud', 'adc')
+        persona_adc = str(self.directory('personal') / 'gcloud/application_default_credentials.json')
+        values = json.loads(self.run_in_persona('personal', 'gcloud', 'loki-test-env',
+                                                'GOOGLE_APPLICATION_CREDENTIALS').stdout)
+        self.assertEqual(values['GOOGLE_APPLICATION_CREDENTIALS'], persona_adc)
+        probe = 'import os; print(os.environ["GOOGLE_APPLICATION_CREDENTIALS"])'
+        self.assertEqual(self.run_in_persona('personal', sys.executable, '-c', probe).stdout.strip(), '/wrong/adc')
 
     def test_custom_process_scopes_can_share_variables_but_not_conflict_on_one_command(self):
         self.run_loki('tools', 'install', 'firebase')
@@ -157,25 +149,18 @@ XDG_CONFIG_HOME="{{profile}}/other-xdg"
         values = json.loads(self.run_in_persona('personal', 'firebase', 'loki-test-env', 'XDG_CONFIG_HOME').stdout)
         self.assertEqual(values['XDG_CONFIG_HOME'], str(self.directory('personal') / 'xdg'))
 
-    def test_path_restoration_keeps_user_changes_and_old_exports_are_restored(self):
+    def test_launched_commands_see_no_loki_variables(self):
         self.run_loki('tools', 'install', 'firebase')
-        with patch.dict(os.environ, self.env, clear=True):
-            enabled = module.environment('personal')
-        extra = str(self.base / 'project-bin')
-        enabled['PATH'] = extra + os.pathsep + enabled['PATH']
-        with patch.dict(os.environ, enabled, clear=True):
-            restored = module.environment(None)
-        self.assertEqual(restored['PATH'], extra + os.pathsep + self.env['PATH'])
-        self.assertNotIn('LOKI_SHIM_PATH', restored)
-        self.assertNotIn('LOKI_ENV_APPLIED', restored)
-        # Upgrade from the former shell-wide export format without logging the
-        # snapshot or reading any real credentials.
-        legacy = dict(self.env, XDG_CONFIG_HOME='old-persona-xdg',
-                      LOKI_ENV_STATE=base64.urlsafe_b64encode(json.dumps({
-                          'XDG_CONFIG_HOME': self.env['XDG_CONFIG_HOME']}).encode()).decode())
-        with patch.dict(os.environ, legacy, clear=True):
-            upgraded = module.environment('personal')
-        self.assertEqual(upgraded['XDG_CONFIG_HOME'], self.env['XDG_CONFIG_HOME'])
+        env = {key: value for key, value in self.env.items() if key != 'LOKI_HOME'}
+        env['HOME'] = self.env.get('HOME', '')
+        launcher = self.store / 'bin' / 'firebase'
+        result = subprocess.run([sys.executable, '-c', 'import os; print(sorted(k for k in os.environ if k.startswith("LOKI_")))'],
+                                env=env, capture_output=True, text=True, check=True)
+        self.assertEqual(result.stdout.strip(), '[]')
+        self.stub('firebase', 'import json, os; print(json.dumps(sorted(k for k in os.environ if k.startswith("LOKI_"))))\n')
+        result = subprocess.run([str(launcher)], cwd=self.projects['personal'], env=env,
+                                capture_output=True, text=True, check=True)
+        self.assertEqual(json.loads(result.stdout), [])
 
 
 class SetupFileTests(LokiFixture):

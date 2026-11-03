@@ -27,7 +27,6 @@ command = "acme"
 install_hint = "Install the Acme CLI using its official instructions"
 
 [env]
-scope = "process"
 unset = ["ACME_TOKEN"]
 unset_prefixes = ["ACME_AUTH_"]
 
@@ -69,7 +68,7 @@ Persistent settings live under `tool_config.acme` in the persona's `profile.json
 | `cli.command`, `cli.install_hint` | Executable detection and installation instructions |
 | `cli.commands` | Additional executable names using the same settings, such as `["git"]` alongside `gh` |
 | `cli.optional` | Documents an executable that is optional, such as GitHub CLI for token import |
-| `env.scope` | `process` applies variables through CLI launchers; `shell` exports them to all commands (the compatibility default) |
+| `env.scope` | Ignored; accepted for older definitions. Variables always apply only to the integration's launched commands |
 | `env.unset` | Exact inherited environment variables to clear |
 | `env.unset_prefixes` | Tool-owned variable prefixes to clear |
 | `env.set` | Environment names mapped to string values/templates |
@@ -92,11 +91,11 @@ Templates support `{profile}`, `{persona}`, `{id}`, `{home}`, `{loki}`, `{loki_q
 
 Commands are argument arrays, not shell strings. Loki does not evaluate shell substitutions in environment values. Explicit Python hooks and explicit shell commands in a definition are executable code, so review them before installing third-party definitions.
 
-Use `scope = "process"` for CLI integrations. Declare bare executable names in `cli.command` and optional `cli.commands`; Loki starts the native binary with only that integration's settings and dependencies. Login, logout, and account checks receive the same settings. Children inherit the managed command's environment. Reserve `shell` for deliberate SDK-wide settings, such as ADC.
+An integration that sets or clears variables must declare bare executable names in `cli.command` and optional `cli.commands` (internal dependencies such as `tools/google/` are the exception). Loki never exports variables to the shell. Each launcher resolves the persona from the working directory and starts the native binary with only that integration's settings and dependencies. Login, logout, and account checks receive the same settings. Children inherit the managed command's environment. Keep `unset` to variables that would override the persona's own credentials for this tool. Don't clear the user's general configuration.
 
-Tools cannot own Loki/direnv bookkeeping variables or change shell startup variables such as `HOME`, `PATH`, or `BASH_ENV`. Shared XDG directory variables require process scope. Conflicting values in one command's environment are rejected; separate commands may use different values. Shared ownership can be factored into a dependency; see `tools/google/`.
+Tools cannot own `LOKI_*` variables or change shell startup variables such as `HOME`, `PATH`, or `BASH_ENV`. Conflicting values in one command's environment are rejected; separate commands may use different values. Shared ownership can be factored into a dependency; see `tools/google/`.
 
-Only enabled integrations and their dependencies contribute variables. Shell-scoped settings restore their prior values when no longer selected; newer values supplied by direnv or the user are preserved. Loki removes only its own launcher directory from `PATH`. Its process-environment snapshots can contain credentials; never print them or a real process's full environment in tests or logs.
+Only enabled integrations and their dependencies contribute variables. Launched processes can hold credentials in their environment; never print a real process's full environment in tests or logs.
 
 ## Account checks for `loki who`
 

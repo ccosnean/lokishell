@@ -14,7 +14,7 @@ Choose a global persona, override it by directory, and connect each account once
 brew install ccosnean/tap/lokishell
 ```
 
-Or use curl on **macOS or Linux** with **Python 3.11+ and direnv** already installed:
+Or use curl on **macOS or Linux** with **Python 3.11+** already installed:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/ccosnean/lokishell/main/install.sh | sh
@@ -28,7 +28,7 @@ Then choose your persona:
 loki use personal --global
 ```
 
-Open a new terminal once to load the shell hooks. Homebrew installs LokiShell and its dependencies. Install the service CLIs you use separately.
+Open a new terminal once so the launcher directory is on `PATH`. Upgrading from a direnv-based release? Run `loki setup` once: it rewrites the launchers and shell block and removes Loki's old `.envrc` blocks from your projects. Homebrew installs LokiShell and its dependencies. Install the service CLIs you use separately.
 
 ## Switch personal and work accounts by directory
 
@@ -114,15 +114,17 @@ For direct MCP servers already configured in a persona's client, use `loki add m
 
 `loki status` returns JSON with the effective persona and its source. `loki tools list --json` reports its installed integrations.
 
-Fresh zsh shells load the persona even in noninteractive agent commands. Bash commands inherit an initialized shell's environment; runners that skip startup files can load the hook explicitly:
+Loki never changes your shell's environment. The only startup change is one line that puts `~/.config/lokishell/bin` first on `PATH`; there are no prompt hooks, `cd` wrappers, or direnv. Agents see ordinary commands and ordinary variables. Any process that finds `git`, `gh`, `claude`, and so on through `PATH` (agent tool shells, scripts, Git hooks, `subprocess` calls) gets the persona of the directory it runs in. Runners that skip startup files can add the line explicitly:
 
 ```sh
-eval "$(loki hook bash)"                # use zsh for a zsh runner
+eval "$(loki hook bash)"                # or zsh; prints only the PATH line
 ```
 
-Launch agents from an initialized terminal. Existing desktop app accounts and hosted connections follow their app login.
+Existing desktop app accounts and hosted connections follow their app login.
 
-Loading an existing persona is read-only. `loki setup` prepares launchers for all existing personas; run it once in your regular terminal when upgrading from 0.7.0 or if a launcher is missing. Agents then reuse those launchers without changing permissions or creating files. Native CLIs still follow the session's permissions for their own login, credential refresh, and log writes.
+Loading an existing persona is read-only. `loki setup` prepares launchers for all existing personas; run it once in your regular terminal when upgrading from 0.7.0 or if a launcher is missing. Agents then reuse those launchers without changing permissions or creating files.
+
+**Agent filesystem permissions:** A saved login does not grant sandbox access. Native CLIs may write credentials, caches, or logs even when checking an account. For example, `gcloud auth list` needs read/write access to `~/.config/lokishell/profiles/<persona>/gcloud/` (or the corresponding path under `LOKI_HOME`). This explains why the same command can work in your terminal and fail in an agent. Configure that directory's access in the agent runner, subject to its policy. Loki cannot grant it; resetting personas or logging in again will not fix a sandbox denial. See the [gcloud setup checklist](tools/gcloud/README.md#agent-sandbox-access).
 
 ## Clean up or reset
 
@@ -132,13 +134,15 @@ Loading an existing persona is read-only. `loki setup` prepares launchers for al
 | `loki clean --global` | Clear this persona's managed logins. Keep settings and agent history. |
 | `loki reset` | Erase all personas, managed credentials, history, custom integrations, assignments, and hooks in the current Loki store. Keep the executable. |
 
-Reset requires two interactive confirmations. With shell integration loaded, it unloads the current terminal's Loki hooks immediately; other terminals unload at their next prompt or directory change. Stop running agents first. Preserved `.envrc` files may need `direnv allow` again. Local cleanup does not revoke browser sessions or provider-side grants.
+Reset requires two interactive confirmations. Stop running agents first. Open terminals keep the now-empty launcher directory on `PATH`, so commands simply run natively. Local cleanup does not revoke browser sessions or provider-side grants.
 
 ## How it works
 
-The shell hook refreshes the selected persona on startup, directory changes, and prompts. Direnv loads your project settings. Loki puts small launchers on `PATH`; when you run `firebase`, `gcloud`, `gh`, `git`, `claude`, or `codex`, the launcher applies that tool's persona settings and starts the native executable.
+Loki works like a version manager's shims. It puts small launchers for `firebase`, `gcloud`, `gh`, `git`, `claude`, and `codex` first on `PATH`. Each time one runs, the launcher walks up from the current directory to find its persona (folder, then repository/worktree, then global), applies only that tool's persona settings to that one process, and starts the native executable. Nothing is exported to the shell, so moving between folders needs no refresh and leaves nothing behind.
 
-Configuration paths and credential overrides apply to that command and its children. For example, Firebase receives its own `XDG_CONFIG_HOME`; an unrelated command in the same terminal keeps your existing XDG configuration. Python and Node SDK scripts keep their existing credentials unless you explicitly enable **`adc`**, which selects the persona's `GOOGLE_APPLICATION_CREDENTIALS` for the shell.
+Configuration paths and credential overrides apply to that command and its children. For example, Firebase receives its own `XDG_CONFIG_HOME`; an unrelated command in the same terminal keeps your existing XDG configuration. If the persona hasn't enabled a tool, its launcher runs the native command unchanged.
+
+Git keeps your configuration. The persona's Git config includes your `~/.gitconfig` (and `~/.config/git/config`) first, then adds the persona's default name and email and a GitHub-only credential helper. Repository settings such as `git config user.email` and explicit `GIT_AUTHOR_*`/`GIT_COMMITTER_*` variables still win, as they do without Loki. GitHub SSH remotes are fetched over HTTPS so the persona's token is used.
 
 For example, starting with a new `work` persona:
 
@@ -157,23 +161,22 @@ Loki's store defaults to `~/.config/lokishell/`; `LOKI_HOME` can override it. Af
   bin/gcloud                    # launcher; the installed Google CLI stays in place
   profiles/work/
     profile.json                # enabled integrations and their settings
-    env.sh                      # generates this persona's environment exports
     gcloud/                     # Google CLI credentials, configuration, and logs
       configurations/config_default
-
-~/work/acme-api/.envrc          # marked pointer to the shared work persona
 ```
+
+Nothing is written into `~/work/acme-api/`.
 
 | Command | What changes |
 | --- | --- |
-| `loki use work` | Creates the persona, records the folder assignment, and adds a marked block to the project's `.envrc`, preserving existing content and file permissions. |
+| `loki use work` | Creates the persona and records the folder assignment in `settings.json`. Project files are not touched. |
 | `loki add gcloud` | Enables the integration in `profile.json`, creates its launcher, and runs Google's login with `CLOUDSDK_CONFIG` pointing to `profiles/work/gcloud/`. Login saves credentials and account settings there. |
 | `gcloud config set project acme-dev` | Writes the project setting into that persona's active gcloud configuration. Other folders using `work` share it. |
-| `cd ~/projects/side-project` | Refreshes the shell environment for that folder's persona; it does not copy credentials between folders. |
+| `cd ~/projects/side-project` | Nothing happens. The next `gcloud` there resolves that folder's persona; credentials are never copied between folders. |
 
-`loki use` also installs marked startup blocks in `.zshenv`/`.zshrc` or `.bashrc`/`.bash_profile`; `--no-shell` skips this. Existing settings, permissions, and direnv hooks remain. Other integrations use paths such as `codex/` and `claude/` inside the persona. Removing an integration restores native command behavior; reset removes the launchers and only Loki's marked blocks. Direnv still controls project environment approval.
+`loki use` also installs the marked `PATH` line in `.zshenv`/`.zshrc` or `.bashrc`/`.bash_profile`; `--no-shell` skips this. It's in both files because Homebrew and macOS `path_helper` reorder `PATH` between them. Existing settings and permissions remain. Other integrations use paths such as `codex/` and `claude/` inside the persona. Removing an integration restores native command behavior; reset removes the launchers and only Loki's marked blocks.
 
-Use commands through the initialized shell's `PATH`. Absolute executable paths, aliases or functions that bypass the launchers, and independently launched desktop apps use their own configuration. Child processes inherit the settings of the CLI that launched them. Custom integrations can explicitly declare shell-wide variables; inspect their definitions before installing.
+Use commands through `PATH`. Absolute executable paths, aliases or functions that bypass the launchers, and independently launched desktop apps use their own configuration. Child processes inherit the settings of the CLI that launched them. Python and Node SDK scripts are not launched through Loki, so they keep your shell's `GOOGLE_APPLICATION_CREDENTIALS`; the **`adc`** integration provides the persona's ADC login for Google commands. Set `LOKI_PROFILE=NAME` on a command to pin a persona explicitly.
 
 Personas share your OS user's permissions. Credentials use native stores or private local files; LokiShell does not encrypt those files. See each [integration's documentation](tools/) for supported login modes and cleanup limits.
 

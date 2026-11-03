@@ -1,14 +1,19 @@
-"""PATH launchers apply a tool's environment only to that command and its children."""
+"""PATH launchers: resolve the persona from the working directory on every call.
+
+Like a version manager's shim, a launcher changes nothing in the shell. It applies
+the owning integration's variables to that one process, then execs the native CLI.
+"""
 import os
+from pathlib import Path
 import shlex
-import shutil
 import sys
 
-HEADER = '#!/bin/sh\n# LokiShell command launcher v2\n'
+HEADER = '#!/bin/sh\n# LokiShell command launcher v3\n'
+MARKER = b'# LokiShell command launcher'
 
 
 def ensure_prepared(core, catalog, names):
-    """Validate without repairing: shell startup must work with read-only stores."""
+    """Validate without repairing: read-only commands must not rewrite launchers."""
     for command in catalog.commands(names):
         path = core.root() / 'bin' / command
         core.check_storage_path(path)
@@ -17,13 +22,30 @@ def ensure_prepared(core, catalog, names):
                              'No configuration was changed.')
 
 
-def without_launchers(core, path, env):
-    owned = {str(core.root() / 'bin'), env.get('LOKI_SHIM_PATH')}
-    return os.pathsep.join(part for part in path.split(os.pathsep) if part not in owned)
+def is_launcher(path):
+    try:
+        with open(path, 'rb') as file:
+            return MARKER in file.read(128)
+    except OSError:
+        return False
+
+
+def without_launchers(core, path, env=None):
+    owned = str(core.root() / 'bin')
+    return os.pathsep.join(part for part in path.split(os.pathsep) if part != owned)
 
 
 def native_command(core, command, env):
-    return shutil.which(command, path=without_launchers(core, env.get('PATH', os.defpath), env))
+    """Find the real executable, skipping every Loki launcher, whichever store wrote it.
+
+    A launcher that found another launcher would recurse forever (each one resolving the
+    persona with git), so the check is on file contents, not on one known directory.
+    """
+    for directory in env.get('PATH', os.defpath).split(os.pathsep):
+        candidate = Path(directory or '.') / command
+        if candidate.is_file() and os.access(candidate, os.X_OK) and not is_launcher(candidate):
+            return str(candidate)
+    return None
 
 
 def prepare(core, catalog, names):
@@ -35,27 +57,32 @@ def prepare(core, catalog, names):
     for command in commands:
         path = directory / command
         core.check_storage_path(path)
-        # Use the running interpreter directly: a custom Python integration
-        # must not intercept Loki's own /usr/bin/env python3 shebang.
-        # Runtime paths come from the active shell so upgrades do not require
-        # rewriting launchers during read-only profile loading. The fallback
-        # also permits direct invocation outside an initialized shell.
-        content = (HEADER + '_loki_python=${LOKI_PYTHON:-}\n_loki_executable=${LOKI_EXECUTABLE:-}\n'
-                   + '[ -n "$_loki_python" ] || _loki_python=' + shlex.quote(sys.executable) + '\n'
-                   + '[ -n "$_loki_executable" ] || _loki_executable=' + shlex.quote(core.executable()) + '\n'
-                   + 'exec "$_loki_python" "$_loki_executable" _run-command ' + shlex.quote(command) + ' "$@"\n')
+        # The store is baked in: launched tools see no Loki variables, and a launcher
+        # always reads the store it belongs to. Prefer the interpreter Loki runs on, so a project's python3 cannot intercept a
+        # `/usr/bin/env python3` shebang. If an upgrade removed it, run the entry point itself.
+        python, loki = shlex.quote(sys.executable), shlex.quote(core.executable())
+        arguments = ' _run-command --home ' + shlex.quote(str(core.root())) + ' ' + shlex.quote(command) + ' "$@"'
+        content = (HEADER + f'if [ -x {python} ]; then exec {python} {loki}{arguments}; fi\n'
+                   + f'exec {loki}{arguments}\n')
         if not path.exists() or path.read_text() != content:
             core.write(path, content, mode=0o700)
 
 
-def run(core, command, args):
+def run(core, home, command, args):
+    inherited = os.environ.get('LOKI_HOME')
+    os.environ['LOKI_HOME'] = home
+    # An explicit LOKI_PROFILE set by the user pins a persona; Loki itself never exports one.
     persona = os.environ.get('LOKI_PROFILE') or core.effective()[0]
+    env = core.baseline_environment()
     if persona:
         catalog = core.registry()
         names = catalog.commands(catalog.roots(core.read_config(persona))).get(command)
-        env = core.environment(persona, tools=names) if names else core.environment(persona)
+        if names:
+            env = core.environment(persona, tools=names)
+    if inherited is None:
+        env.pop('LOKI_HOME', None)
     else:
-        env = core.baseline_environment()
+        env['LOKI_HOME'] = inherited
     executable = native_command(core, command, env)
     if not executable:
         raise ValueError(f'Native CLI {command!r} is not installed. Install it separately.')

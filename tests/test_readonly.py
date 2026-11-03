@@ -26,21 +26,17 @@ class ReadOnlyTests(LokiFixture):
              patch.object(module, 'write', side_effect=PermissionError('sandbox denied write')), \
              patch.object(Path, 'chmod', side_effect=PermissionError('sandbox denied chmod')), \
              patch.object(sys, 'argv', [str(LOKI)]):
-            for args in [['_env', 'personal'], ['_effective-env'], ['hook', 'zsh'], ['hook', 'bash']]:
+            for args in [['status'], ['hook', 'zsh'], ['hook', 'bash']]:
                 with self.subTest(command=args):
                     result = CliRunner().invoke(main, args, env=self.env)
                     self.assertEqual(result.exit_code, 0, result.output)
         self.assertEqual(self.snapshot(), before)
 
-    def test_missing_launchers_fail_without_falling_back_to_global_credentials(self):
-        shutil.rmtree(self.store / 'bin')
+    def test_launched_commands_do_not_write_to_the_store(self):
         before = self.snapshot()
-        result = self.run_loki('_env', 'personal', check=False)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertEqual(result.stdout, '')
-        self.assertIn('loki setup', result.stderr)
+        result = self.run_in_persona('personal', 'gcloud', 'loki-test-env', 'CLOUDSDK_CONFIG')
+        self.assertIn(str(self.directory('personal') / 'gcloud'), result.stdout)
         self.assertEqual(self.snapshot(), before)
-        self.assertFalse((self.store / 'bin').exists())
 
     def test_explicit_setup_migrates_launchers_for_existing_and_disabled_tools(self):
         self.run_loki('--profile', 'work', 'tools', 'install', 'codex')
@@ -55,15 +51,12 @@ class ReadOnlyTests(LokiFixture):
             module.install_shell()
         for command in ('firebase', 'gcloud', 'codex'):
             self.assertTrue((self.store / 'bin' / command).read_text().startswith(HEADER))
-        self.run_loki('_env', 'personal')
+        self.run_in_persona('personal', 'firebase', 'loki-test-env', 'XDG_CONFIG_HOME')
 
-    def test_initialized_commands_use_current_runtime_without_rewriting_launchers(self):
-        # Simulate a previous installation's Python and executable disappearing
-        # during an upgrade. The fresh shell exports the current runtime paths.
+    def test_launchers_survive_their_python_disappearing_after_an_upgrade(self):
+        # A package-manager upgrade can remove the interpreter a launcher was written with.
         path = self.store / 'bin/gcloud'
-        content = path.read_text().replace(str(LOKI), '/removed-install/bin/loki')
-        content = content.replace(sys.executable, '/removed-install/venv/bin/python')
-        path.write_text(content)
+        path.write_text(path.read_text().replace(sys.executable, '/removed-install/venv/bin/python'))
         before = self.snapshot()
         result = self.run_in_persona('personal', 'gcloud', 'loki-test-env', 'CLOUDSDK_CONFIG')
         self.assertIn(str(self.directory('personal') / 'gcloud'), result.stdout)

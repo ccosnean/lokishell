@@ -10,6 +10,14 @@ ROOT = Path(__file__).resolve().parents[1]
 LOKI = ROOT / 'bin/loki'
 sys.path.insert(0, str(ROOT / 'lib'))
 from lokishell import cli as module
+from lokishell.dispatch import is_launcher
+
+
+def native_path():
+    """The developer's PATH without any installed Loki launcher directory (e.g. a real install)."""
+    commands = ('git', 'gh', 'gcloud', 'firebase', 'claude', 'codex')
+    return os.pathsep.join(part for part in os.environ['PATH'].split(os.pathsep)
+                           if not any(is_launcher(Path(part or '.') / name) for name in commands))
 
 
 class LokiFixture(unittest.TestCase):
@@ -28,13 +36,13 @@ class LokiFixture(unittest.TestCase):
                         CLAUDE_CONFIG_DIR=str(self.base / 'outside-claude'),
                         CODEX_HOME=str(self.base / 'outside-codex'),
                         XDG_DATA_HOME=str(self.base / 'data'), XDG_CACHE_HOME=str(self.base / 'cache'),
-                        PATH=str(self.fake)+os.pathsep+os.environ['PATH'], GH_TOKEN='wrong-inherited-token',
+                        PATH=str(self.fake)+os.pathsep+native_path(), GH_TOKEN='wrong-inherited-token',
                         FIREBASE_TOKEN='wrong-inherited-token', ANTHROPIC_API_KEY='wrong-inherited-key',
                         OPENAI_API_KEY='wrong-inherited-key', CODEX_SQLITE_HOME='/wrong/sqlite',
                         CLOUDSDK_AUTH_ACCESS_TOKEN='wrong-inherited-token',
                         GOOGLE_APPLICATION_CREDENTIALS='/wrong/adc', FAKE_LOG=str(self.base / 'calls.jsonl'))
         for key in ('ZDOTDIR', 'BASH_ENV', 'ENV', 'LOKI_ENV_STATE', 'LOKI_PROFILE', 'LOKI_SHIM_PATH',
-                    'LOKI_ENV_APPLIED', 'LOKI_PYTHON', 'LOKI_EXECUTABLE'):
+                    'LOKI_ENV_APPLIED', 'LOKI_PYTHON', 'LOKI_EXECUTABLE', 'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_COUNT'):
             self.env.pop(key, None)
         for name in ('firebase', 'gcloud', 'claude', 'codex', 'gh'):
             script = self.fake / name
@@ -82,7 +90,9 @@ else:
 
 
     def run_in_persona(self, persona, *args, cwd=None, env=None, check=True, input=None):
-        script = 'loki_test_env="$("$1" _env "$2")" || exit; eval "$loki_test_env"; shift 2; "$@"'
-        return subprocess.run(['bash', '--noprofile', '--norc', '-c', script, 'bash', str(LOKI), persona, *args],
-                              cwd=cwd or self.projects.get('personal', self.base), env=env or self.env,
+        """Run like an integrated shell would: launchers first on PATH, persona pinned explicitly."""
+        env = dict(env or self.env)
+        env['PATH'] = str(self.store / 'bin') + os.pathsep + env['PATH']
+        env['LOKI_PROFILE'] = persona
+        return subprocess.run(list(args), cwd=cwd or self.projects.get('personal', self.base), env=env,
                               text=True, capture_output=True, check=check, input=input)

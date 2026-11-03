@@ -16,7 +16,6 @@ CATALOG = Path(__file__).resolve().parents[2] / 'tools'
 IDENTIFIER = re.compile(r'^[a-z][a-z0-9_-]*$')
 ENV_NAME = re.compile(r'^[A-Za-z_][A-Za-z0-9_]*$')
 RESERVED = {'HOME', 'home', 'PATH', 'SHELL', 'BASH_ENV', 'ENV', 'ZDOTDIR'}
-SHARED_CONFIG = {'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME', 'XDG_STATE_HOME', 'XDG_RUNTIME_DIR'}
 COMMAND = re.compile(r'^[a-zA-Z0-9][a-zA-Z0-9._+-]*$')
 SECTIONS = {'schema_version', 'id', 'name', 'description', 'depends_on', 'internal', 'legacy_default',
             'cli', 'env', 'state', 'login', 'cleanup', 'hooks', 'mcp', 'who'}
@@ -31,13 +30,11 @@ def relative_path(value):
     return value
 
 
-def env_name(value, scope='shell'):
+def env_name(value, scope=None):
     if not isinstance(value, str) or not ENV_NAME.fullmatch(value):
         raise ValueError(f'Invalid environment name: {value!r}')
-    if value in RESERVED or value.startswith(('LOKI_', 'DIRENV_')):
+    if value in RESERVED or value.startswith('LOKI_'):
         raise ValueError(f'Tools cannot own shell/core variable {value}')
-    if scope == 'shell' and (value in SHARED_CONFIG or value == 'XDG_'):
-        raise ValueError(f'Shared variable {value} requires env.scope = "process"')
     return value
 
 
@@ -81,11 +78,13 @@ class Tool:
                 raise ValueError('CLI commands must be executable names, excluding loki and direnv')
         env = d.get('env', {})
         allowed_keys(env, {'scope', 'unset', 'unset_prefixes', 'set', 'from_file', 'from_config'}, 'env')
-        scope = env.get('scope', 'shell')
+        # Every environment applies only to launched commands. `scope` is accepted for
+        # older definitions and ignored.
+        scope = env.get('scope', 'process')
         if scope not in ('shell', 'process'):
             raise ValueError('env.scope must be shell or process')
-        if scope == 'process' and not cli and not d.get('internal', False):
-            raise ValueError('Process-scoped integrations need cli.command')
+        if env and not cli and not d.get('internal', False):
+            raise ValueError('Integrations that set variables need cli.command to apply them to')
         for key in ('set', 'from_file', 'from_config'):
             if not isinstance(env.get(key, {}), dict):
                 raise ValueError(f'env.{key} must be a table')
@@ -318,14 +317,13 @@ class Registry:
         for name in self.resolve(names):
             tool = self.get(name)
             cli = tool.data.get('cli', {})
-            if not cli or not any(self.get(part).data.get('env', {}).get('scope') == 'process'
-                                  for part in self.resolve([name])):
+            if not cli or not any(self.get(part).data.get('env') for part in self.resolve([name])):
                 continue
             for command in [cli['command'], *cli.get('commands', [])]:
                 commands.setdefault(command, []).append(name)
         return commands
 
-    def compose(self, core, persona, baseline, names=None, shell=False):
+    def compose(self, core, persona, baseline, names=None):
         remove, values, owners = set(), {}, {}
         config = core.read_config(persona)
         names = self.enabled(config) if names is None else self.resolve(names)
@@ -333,13 +331,11 @@ class Registry:
             tool = self.get(name)
             context = Context(core, tool, persona)
             env = tool.data.get('env', {})
-            if shell and env.get('scope') == 'process':
-                continue
             remove.update(env.get('unset', []))
             for prefix in env.get('unset_prefixes', []):
                 for key in baseline:
                     if key.startswith(prefix):
-                        env_name(key, env.get('scope', 'shell'))
+                        env_name(key)
                         remove.add(key)
             produced = {key: context.render(value) for key, value in env.get('set', {}).items()}
             for key, source in env.get('from_file', {}).items():
@@ -367,7 +363,6 @@ class Registry:
 
     def validate_environments(self, core, persona, roots):
         baseline = core.baseline_environment()
-        self.compose(core, persona, baseline, roots, shell=True)
         for names in self.commands(roots).values():
             self.compose(core, persona, baseline, names)
 
