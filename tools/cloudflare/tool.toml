@@ -1,0 +1,35 @@
+schema_version = 1
+id = "cloudflare"
+name = "Cloudflare Wrangler"
+description = "Cloudflare API token for Wrangler"
+
+[cli]
+command = "wrangler"
+install_hint = "npm install -g wrangler"
+
+# Wrangler uses CLOUDFLARE_API_KEY + CLOUDFLARE_EMAIL first, then CLOUDFLARE_API_TOKEN,
+# then its saved OAuth login. Clearing the global key keeps the persona token in charge.
+[env]
+unset = ["CLOUDFLARE_API_KEY", "CLOUDFLARE_EMAIL", "CF_API_TOKEN", "CF_API_KEY", "CF_EMAIL"]
+
+[env.from_file.CLOUDFLARE_API_TOKEN]
+path = "auth/cloudflare-token"
+default = "loki-login-required"
+
+[state]
+directories = ["auth"]
+
+[login.token]
+path = "auth/cloudflare-token"
+prompt = "Cloudflare API token"
+help = "Create an API token (the Edit Cloudflare Workers template covers wrangler deploy): https://dash.cloudflare.com/profile/api-tokens"
+
+[who]
+command = ["wrangler", "whoami", "--json"]
+timeout = 20
+
+[hooks]
+who = "who"
+
+[cleanup]
+files = ["auth/cloudflare-token"]

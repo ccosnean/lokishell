@@ -165,6 +165,57 @@ description="Explicit replacement is required"
         self.assertNotEqual(failed.returncode,0)
         self.assertIn('--replace',failed.stderr)
 
+    def test_declarative_token_login_validates_saves_privately_and_reports_status(self):
+        definition=self.base/'acme'; definition.mkdir()
+        (definition/'tool.toml').write_text('''schema_version = 1
+id = "acme"
+name = "Acme"
+description = "Pasted token integration"
+[cli]
+command = "acme"
+[env.from_file.ACME_TOKEN]
+path = "auth/acme-token"
+default = "loki-login-required"
+[login.token]
+path = "auth/acme-token"
+prompt = "Acme token"
+pattern = "acme_[a-z0-9]+"
+''')
+        self.run_loki('tools','install','--from',str(definition))
+        saved=self.directory('personal')/'auth/acme-token'
+        rows=lambda: {row['id']: row for row in json.loads(self.run_loki('who','--json').stdout)['tools']}
+        self.assertEqual(rows()['acme']['status'],'signed_out')
+        for given, message in (('', 'No Acme token received'), ('acme_bad token', 'not a valid Acme token'),
+                               ('other_token', 'not a valid Acme token')):
+            with self.subTest(given=given):
+                failed=self.run_loki('add','acme',input=given+'\n',check=False)
+                self.assertNotEqual(failed.returncode,0)
+                self.assertIn(message,failed.stderr)
+                if given:
+                    self.assertNotIn(given,failed.stdout+failed.stderr)
+                self.assertFalse(saved.exists())
+        added=self.run_loki('add','acme',input='acme_fictional1\n')
+        self.assertNotIn('acme_fictional1',added.stdout+added.stderr)
+        self.assertEqual(saved.read_text(),'acme_fictional1\n')
+        self.assertEqual(saved.stat().st_mode & 0o777,0o600)
+        # No account check declared: a saved token still shows as saved credentials.
+        self.assertEqual(rows()['acme']['status'],'configured')
+        self.assertEqual(json.loads(self.run_loki('tools','show','acme').stdout)['login']['token']['prompt'],'Acme token')
+
+    def test_token_login_schema_rejects_ambiguous_or_unsafe_definitions(self):
+        manifest=self.base/'token.toml'
+        base='schema_version=1\nid="token"\nname="Token"\ndescription="Test"\n[cli]\ncommand="token"\n'
+        for login in ('[login]\ncommand=["token","login"]\n[login.token]\npath="auth/t"\nprompt="Token"',
+                      '[login.token]\npath="../work/t"\nprompt="Token"',
+                      '[login.token]\nprompt="Token"',
+                      '[login.token]\npath="auth/t"',
+                      '[login.token]\npath="auth/t"\nprompt="Token"\npattern="("',
+                      '[login.token]\npath="auth/t"\nprompt="Token"\nscript="echo"'):
+            with self.subTest(login=login):
+                manifest.write_text(base+login)
+                with self.assertRaises(ValueError):
+                    Tool(manifest)
+
     def test_catalog_does_not_import_unselected_python_hooks(self):
         definition=self.base/'unselected'; definition.mkdir()
         (definition/'tool.toml').write_text('''schema_version=1

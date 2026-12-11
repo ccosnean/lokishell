@@ -87,7 +87,8 @@ class CommandTests(LokiFixture):
     def test_catalog_is_explicit_and_installed_list_ignores_unused_broken_definitions(self):
         catalog = json.loads(self.run_loki('tools', 'catalog', '--json').stdout)
         self.assertEqual({tool['id'] for tool in catalog['tools']},
-                         {'adc', 'claude', 'codex', 'firebase', 'gcloud', 'github'})
+                         {'adc', 'aws', 'azure', 'claude', 'cloudflare', 'codex', 'firebase', 'fly', 'gcloud',
+                          'github', 'gitlab', 'netlify', 'shorebird', 'stripe', 'supabase', 'vercel'})
         self.assertEqual(catalog['scope'], 'catalog')
         catalog_all = json.loads(self.run_loki('tools', 'catalog', '--all', '--json').stdout)
         self.assertIn('google', {tool['id'] for tool in catalog_all['tools']})

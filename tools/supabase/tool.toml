@@ -1,0 +1,34 @@
+schema_version = 1
+id = "supabase"
+name = "Supabase CLI"
+description = "Supabase personal access token"
+
+[cli]
+command = "supabase"
+install_hint = "brew install supabase/tap/supabase"
+
+# `supabase login` saves to the OS keyring, which every persona shares. The CLI reads
+# SUPABASE_ACCESS_TOKEN before the keyring and rejects a malformed value instead of
+# falling back, so the placeholder fails closed when no persona token is saved.
+[env.from_file.SUPABASE_ACCESS_TOKEN]
+path = "auth/supabase-token"
+default = "loki-login-required"
+
+[state]
+directories = ["auth"]
+
+[login.token]
+path = "auth/supabase-token"
+prompt = "Supabase access token"
+pattern = "sbp_[!-~]+"
+help = "Create a personal access token (it starts with sbp_): https://supabase.com/dashboard/account/tokens"
+
+[who]
+command = ["supabase", "whoami"]
+timeout = 20
+
+[hooks]
+who = "who"
+
+[cleanup]
+files = ["auth/supabase-token"]

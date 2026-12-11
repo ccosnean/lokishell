@@ -58,12 +58,42 @@ class ProbeContext(Context):
         path = self.path(relative)
         return json.loads(path.read_text()) if path.is_file() else None
 
+    def json_object(self, text):
+        return json_object(text)
+
+
+def json_object(text):
+    """The first JSON object starting a line of CLI output, ignoring banners and notices."""
+    decoder = json.JSONDecoder()
+    for match in re.finditer(r'(?m)^[ \t]*\{', text or ''):
+        try:
+            value, _ = decoder.raw_decode(text, match.end() - 1)
+        except ValueError:
+            continue
+        if isinstance(value, dict):
+            return value
+    return None
+
+
+def saved_token(context):
+    """None for integrations without a pasted token; otherwise whether one is saved."""
+    spec = context.tool.data.get('login', {}).get('token')
+    if not spec:
+        return None
+    path = context.path(spec['path'])
+    return path.is_file() and bool(path.read_text().strip())
+
 
 def check_tool(core, tool, persona, timeout=None):
     row = {'id': tool.id, 'name': tool.data['name'], 'status': 'unsupported',
            'account': None, 'detail': None}
     try:
         context = ProbeContext(core, tool, persona, timeout)
+        token = saved_token(context)
+        if token is False:
+            # Without a saved token the CLI would only see Loki's placeholder; don't run it.
+            row['status'] = 'signed_out'
+            return row
         if 'who' in tool.data.get('hooks', {}):
             result = tool.call('who', context)
         elif 'command' in tool.data.get('who', {}):
@@ -77,6 +107,8 @@ def check_tool(core, tool, persona, timeout=None):
                 if '\n' in account or len(account) > 256:
                     raise ValueError('Account command must return a single identity')
                 result = {'status': 'signed_in' if account else 'signed_out', 'account': account or None}
+        elif token:
+            result = {'status': 'configured'}
         else:
             return row
         if not isinstance(result, dict) or result.get('status') not in LABELS:

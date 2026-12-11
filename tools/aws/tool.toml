@@ -1,0 +1,37 @@
+schema_version = 1
+id = "aws"
+name = "AWS CLI"
+description = "AWS CLI profiles, access keys, and aws login sessions"
+
+[cli]
+command = "aws"
+install_hint = "Install AWS CLI v2: https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html"
+
+# Inherited credentials outrank any profile file. AWS_PROFILE only picks a profile from
+# the persona's own config, so it passes through.
+[env]
+unset = ["AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_SECURITY_TOKEN",
+         "AWS_ROLE_ARN", "AWS_ROLE_SESSION_NAME", "AWS_WEB_IDENTITY_TOKEN_FILE",
+         "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", "AWS_CONTAINER_CREDENTIALS_FULL_URI",
+         "AWS_CONTAINER_AUTHORIZATION_TOKEN", "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE"]
+
+[env.set]
+AWS_CONFIG_FILE = "{profile}/aws/config"
+AWS_SHARED_CREDENTIALS_FILE = "{profile}/aws/credentials"
+AWS_LOGIN_CACHE_DIRECTORY = "{profile}/aws/login/cache"
+
+[state]
+directories = ["aws", "aws/login/cache"]
+
+# `loki add aws` runs `aws login`; --set method=sso or method=keys selects the others.
+[hooks]
+login = "login"
+who = "who"
+
+[who]
+command = ["aws", "sts", "get-caller-identity", "--query", "Arn", "--output", "text"]
+timeout = 20
+
+[cleanup]
+files = ["aws/credentials"]
+directories = ["aws/login/cache"]

@@ -1,0 +1,36 @@
+schema_version = 1
+id = "gitlab"
+name = "GitLab CLI"
+description = "GitLab personal access token and host for glab"
+
+[cli]
+command = "glab"
+install_hint = "brew install glab"
+
+# glab uses GITLAB_TOKEN before its keyring or config login, and sends it only to the
+# host in GITLAB_HOST. Other inherited token and host variables could redirect it.
+[env]
+unset = ["GITLAB_ACCESS_TOKEN", "OAUTH_TOKEN", "GITLAB_URI", "GL_HOST", "GITLAB_API_HOST"]
+
+[env.from_file.GITLAB_TOKEN]
+path = "auth/gitlab-token"
+default = "loki-login-required"
+
+[env.from_config.GITLAB_HOST]
+key = "host"
+default = "gitlab.com"
+
+[state]
+directories = ["auth"]
+
+[login.token]
+path = "auth/gitlab-token"
+prompt = "GitLab personal access token"
+help = "Create a personal access token with the api scope. On GitLab.com: https://gitlab.com/-/user_settings/personal_access_tokens (for GitLab Self-Managed, first run loki tools configure gitlab --set host=HOST)"
+
+[who]
+command = ["glab", "api", "user", "--jq", ".username"]
+timeout = 20
+
+[cleanup]
+files = ["auth/gitlab-token"]

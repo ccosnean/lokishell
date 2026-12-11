@@ -1,0 +1,30 @@
+schema_version = 1
+id = "azure"
+name = "Azure CLI"
+description = "Azure CLI accounts, subscriptions, and token cache"
+
+[cli]
+command = "az"
+install_hint = "Install the Azure CLI: https://learn.microsoft.com/cli/azure/install-azure-cli"
+
+# The token cache is a plain file in AZURE_CONFIG_DIR unless core.encrypt_token_cache
+# is on. On macOS that moves it to one Keychain entry shared by every config directory.
+[env]
+unset = ["AZURE_CORE_ENCRYPT_TOKEN_CACHE"]
+
+[env.set]
+AZURE_CONFIG_DIR = "{profile}/azure"
+
+[state]
+directories = ["azure"]
+
+[login]
+command = ["az", "login"]
+
+[hooks]
+who = "who"
+
+[cleanup]
+files = ["azure/azureProfile.json", "azure/msal_token_cache.json", "azure/msal_token_cache.bin",
+         "azure/service_principal_entries.json", "azure/service_principal_entries.bin",
+         "azure/msal_http_cache.bin", "azure/accessTokens.json"]

@@ -1,0 +1,35 @@
+schema_version = 1
+id = "shorebird"
+name = "Shorebird"
+description = "Shorebird code push API key"
+
+[cli]
+command = "shorebird"
+install_hint = "Install Shorebird: https://docs.shorebird.dev/getting-started/"
+
+# On macOS, `shorebird login` always saves to ~/Library/Application Support/shorebird,
+# which no variable relocates. An API key in SHOREBIRD_TOKEN takes priority over that
+# saved login, so each persona keeps its own key. Without one, the placeholder fails
+# instead of falling back to the shared login.
+[env.from_file.SHOREBIRD_TOKEN]
+path = "auth/shorebird-token"
+default = "loki-login-required"
+
+[state]
+directories = ["auth"]
+
+[login.token]
+path = "auth/shorebird-token"
+prompt = "Shorebird API key"
+pattern = "sb_api_[!-~]+"
+help = "Create a personal or service account API key (it starts with sb_api_) in the Shorebird console: https://console.shorebird.dev"
+
+[who]
+command = ["shorebird", "account", "--json"]
+timeout = 20
+
+[hooks]
+who = "who"
+
+[cleanup]
+files = ["auth/shorebird-token"]

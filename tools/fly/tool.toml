@@ -1,0 +1,32 @@
+schema_version = 1
+id = "fly"
+name = "Fly.io CLI"
+description = "flyctl login, configuration, and agent state"
+
+[cli]
+command = "fly"
+commands = ["flyctl"]
+install_hint = "brew install flyctl"
+
+# FLY_ACCESS_TOKEN and FLY_API_TOKEN outrank the token `fly auth login` saves.
+[env]
+unset = ["FLY_ACCESS_TOKEN", "FLY_API_TOKEN"]
+
+[env.set]
+FLY_CONFIG_DIR = "{profile}/fly"
+
+[state]
+directories = ["fly"]
+
+[login]
+command = ["fly", "auth", "login"]
+
+[who]
+command = ["fly", "auth", "whoami"]
+timeout = 20
+
+[hooks]
+who = "who"
+
+[cleanup]
+files = ["fly/config.yml"]

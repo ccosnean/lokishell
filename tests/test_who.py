@@ -15,11 +15,6 @@ from lokishell.registry import Tool
 class WhoTests(LokiFixture):
     initial_tools = ()
 
-    def stub(self, name, body):
-        script = self.fake / name
-        script.write_text('#!' + sys.executable + '\n' + body)
-        script.chmod(0o700)
-
     def who(self, *args, **kwargs):
         return json.loads(self.run_loki(*args, 'who', '--json', **kwargs).stdout)
 

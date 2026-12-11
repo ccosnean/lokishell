@@ -1,9 +1,11 @@
 """Disposable tool/persona fixtures available to integration contributors."""
 from pathlib import Path
+import json
 import os
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -13,9 +15,17 @@ from lokishell import cli as module
 from lokishell.dispatch import is_launcher
 
 
+def catalog_commands():
+    commands = set()
+    for path in (ROOT / 'tools').glob('*/tool.toml'):
+        cli = tomllib.loads(path.read_text()).get('cli', {})
+        commands.update([cli['command'], *cli.get('commands', [])] if cli else [])
+    return commands
+
+
 def native_path():
     """The developer's PATH without any installed Loki launcher directory (e.g. a real install)."""
-    commands = ('git', 'gh', 'gcloud', 'firebase', 'claude', 'codex')
+    commands = catalog_commands()
     return os.pathsep.join(part for part in os.environ['PATH'].split(os.pathsep)
                            if not any(is_launcher(Path(part or '.') / name) for name in commands))
 
@@ -87,6 +97,73 @@ else:
 
     def directory(self, name):
         return self.store / 'profiles' / name
+
+
+    def stub(self, name, body):
+        """A fake native CLI on PATH; body is Python run by the test interpreter."""
+        script = self.fake / name
+        script.write_text('#!' + sys.executable + '\n' + body)
+        script.chmod(0o700)
+
+
+    def environment_of(self, persona, command, *names):
+        """Values a launched command receives, read by a stub through the real launcher."""
+        self.stub(command, 'import json, os, sys\nprint(json.dumps({k: os.environ.get(k) for k in sys.argv[1:]}))\n')
+        return json.loads(self.run_in_persona(persona, command, *names).stdout)
+
+
+    def add_token(self, tool, token, persona='personal'):
+        """Run loki add with the token piped on stdin, as a script would."""
+        return self.run_loki('--profile', persona, 'add', tool, input=token + '\n')
+
+
+    def who_rows(self, persona='personal'):
+        result = json.loads(self.run_loki('--profile', persona, 'who', '--json').stdout)
+        return {row['id']: row for row in result['tools']}
+
+
+    def check_token_integration(self, tool, command, variable, token, who_body=None, account=None,
+                                cleared=()):
+        """Shared guarantees for integrations that pass a pasted persona token in one variable.
+
+        who_body is the stub CLI used by the account check once the token is saved.
+        """
+        for name in (variable, *cleared):
+            self.env[name] = 'wrong-inherited-credential'
+        names = (variable, *cleared)
+        placeholder = {variable: 'loki-login-required', **{name: None for name in cleared}}
+        self.run_loki('tools', 'install', tool)
+        self.assertEqual(self.environment_of('personal', command, *names), placeholder)
+        # No saved token: signed out, without starting the CLI or falling back to its own login.
+        self.stub(command, 'raise SystemExit("must not run without a saved token")\n')
+        self.assertEqual(self.who_rows()[tool]['status'], 'signed_out')
+
+        if who_body:
+            self.stub(command, who_body)
+        added = self.add_token(tool, token)
+        self.assertNotIn(token, added.stdout + added.stderr)
+        if account:
+            self.assertIn('Account: ' + account, added.stdout)
+        spec = tomllib.loads((ROOT / 'tools' / tool / 'tool.toml').read_text())['login']['token']
+        saved = self.directory('personal') / spec['path']
+        self.assertEqual(saved.read_text().strip(), token)
+        self.assertEqual(saved.stat().st_mode & 0o777, 0o600)
+        row = self.who_rows()[tool]
+        self.assertEqual(row['account'], account, row)
+        self.assertNotIn(token, json.dumps(row))
+
+        self.assertEqual(self.environment_of('personal', command, *names),
+                         {variable: token, **{name: None for name in cleared}})
+        self.assertEqual(self.environment_of('work', command, *names),
+                         {name: 'wrong-inherited-credential' for name in names})
+        shell = self.run_in_persona('personal', sys.executable, '-c',
+                                    'import os, sys; print(os.environ[sys.argv[1]])', variable)
+        self.assertEqual(shell.stdout.strip(), 'wrong-inherited-credential')
+
+        self.run_loki('clean', '--global')
+        self.assertFalse(saved.exists())
+        self.assertEqual(self.environment_of('personal', command, *names), placeholder)
+        return row
 
 
     def run_in_persona(self, persona, *args, cwd=None, env=None, check=True, input=None):

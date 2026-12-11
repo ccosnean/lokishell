@@ -4,9 +4,9 @@
 
 **Let your shell shapeshift personas with every `cd`.**
 
-Automatic CLI account and environment switching by directory for **zsh and bash**. Use personal and work **GitHub, Firebase, Google Cloud, Claude Code, and Codex** accounts across projects, Git worktrees, and parallel coding agents.
+Automatic CLI account and environment switching by directory for **zsh and bash**. Use personal and work **GitHub, GitLab, Firebase, Google Cloud, AWS, Azure, Supabase, Vercel, Netlify, Cloudflare, Fly.io, Stripe, Shorebird, Claude Code, and Codex** accounts across projects, Git worktrees, and parallel coding agents.
 
-Choose a global persona, override it by directory, and connect each account once. Ordinary `gh`, `firebase`, `gcloud`, `claude`, and `codex` commands use the selected persona.
+Choose a global persona, override it by directory, and connect each account once. Ordinary commands such as `gh`, `firebase`, `aws`, `shorebird`, and `claude` use the selected persona.
 
 ## Install
 
@@ -90,11 +90,30 @@ loki --profile work who                # inspect work without switching this she
 
 `who` checks installed integrations with each tool's persona settings and the current directory. Its table distinguishes signed-in accounts, saved credentials, missing CLIs, and failed checks. Internal dependencies such as `google` stay hidden. Checks run concurrently with a 10-second default timeout per command; use `--timeout SECONDS` to override it.
 
-Account details depend on the tool: Firebase reports its selected project account, gcloud reports its active account, and GitHub checks the token's owner. Claude and Codex report their login state; ADC may have saved credentials without an account email. Saved login state does not guarantee that credentials are still valid. `who` does not sign in or switch accounts.
+Account details depend on the tool: Firebase reports its selected project account, gcloud reports its active account, and GitHub checks the token's owner. Claude and Codex report their login state; ADC may have saved credentials without an account email. AWS shows the caller ARN, Azure the default subscription's user, and Stripe only the kind of key saved. Saved login state does not guarantee that credentials are still valid. `who` does not sign in or switch accounts.
 
 ## Manage integrations
 
-Bundled integrations: **GitHub/Git, Firebase CLI, gcloud, Google ADC, Claude Code, and Codex**.
+| Integration | Commands | How `loki add` connects the account |
+| --- | --- | --- |
+| [`github`](tools/github/) | `gh`, `git` | Imports a named `gh` login or asks for a token; also sets Git identity |
+| [`gitlab`](tools/gitlab/) | `glab` | Personal access token, for gitlab.com or a configured host |
+| [`firebase`](tools/firebase/) | `firebase` | `firebase login` |
+| [`gcloud`](tools/gcloud/) | `gcloud` | `gcloud auth login` |
+| [`adc`](tools/adc/) | `gcloud` | `gcloud auth application-default login` |
+| [`aws`](tools/aws/) | `aws` | `aws login`, or `--set method=sso` / `method=keys` |
+| [`azure`](tools/azure/) | `az` | `az login` |
+| [`fly`](tools/fly/) | `fly`, `flyctl` | `fly auth login` |
+| [`supabase`](tools/supabase/) | `supabase` | Personal access token |
+| [`vercel`](tools/vercel/) | `vercel`, `vc` | Access token |
+| [`netlify`](tools/netlify/) | `netlify`, `ntl` | Personal access token |
+| [`cloudflare`](tools/cloudflare/) | `wrangler` | API token |
+| [`stripe`](tools/stripe/) | `stripe` | Secret or restricted API key |
+| [`shorebird`](tools/shorebird/) | `shorebird` | API key |
+| [`claude`](tools/claude/) | `claude` | `claude auth login` (Claude subscription) |
+| [`codex`](tools/codex/) | `codex` | `codex login` |
+
+**Token integrations.** Supabase, Vercel, Netlify, Cloudflare, GitLab, Stripe, and Shorebird keep their own logins in the OS keychain or a fixed folder, which every persona would share. For these, `loki add` asks for a token with hidden input and keeps it in the persona. The launcher passes it in the CLI's token variable, which the CLI uses before its shared login. Until a token is saved, the launcher passes a placeholder the CLI rejects, so a persona never falls back to another account. To add a token from a script, pipe it on stdin, for example from your password manager's CLI. Never put tokens in command arguments.
 
 | Command | Purpose |
 | --- | --- |
@@ -138,7 +157,7 @@ Reset requires two interactive confirmations. Stop running agents first. Open te
 
 ## How it works
 
-Loki works like a version manager's shims. It puts small launchers for `firebase`, `gcloud`, `gh`, `git`, `claude`, and `codex` first on `PATH`. Each time one runs, the launcher walks up from the current directory to find its persona (folder, then repository/worktree, then global), applies only that tool's persona settings to that one process, and starts the native executable. Nothing is exported to the shell, so moving between folders needs no refresh and leaves nothing behind.
+Loki works like a version manager's shims. It puts a small launcher for each enabled integration's commands, such as `gh`, `git`, `firebase`, `aws`, or `shorebird`, first on `PATH`. Each time one runs, the launcher walks up from the current directory to find its persona (folder, then repository/worktree, then global), applies only that tool's persona settings to that one process, and starts the native executable. Nothing is exported to the shell, so moving between folders needs no refresh and leaves nothing behind.
 
 Configuration paths and credential overrides apply to that command and its children. For example, Firebase receives its own `XDG_CONFIG_HOME`; an unrelated command in the same terminal keeps your existing XDG configuration. If the persona hasn't enabled a tool, its launcher runs the native command unchanged.
 
@@ -176,7 +195,7 @@ Nothing is written into `~/work/acme-api/`.
 
 `loki use` also installs the marked `PATH` line in `.zshenv`/`.zshrc` or `.bashrc`/`.bash_profile`; `--no-shell` skips this. It's in both files because Homebrew and macOS `path_helper` reorder `PATH` between them. Existing settings and permissions remain. Other integrations use paths such as `codex/` and `claude/` inside the persona. Removing an integration restores native command behavior; reset removes the launchers and only Loki's marked blocks.
 
-Use commands through `PATH`. Absolute executable paths, aliases or functions that bypass the launchers, and independently launched desktop apps use their own configuration. Child processes inherit the settings of the CLI that launched them. Python and Node SDK scripts are not launched through Loki, so they keep your shell's `GOOGLE_APPLICATION_CREDENTIALS`; the **`adc`** integration provides the persona's ADC login for Google commands. Set `LOKI_PROFILE=NAME` on a command to pin a persona explicitly.
+Use commands through `PATH`. Absolute executable paths, aliases or functions that bypass the launchers, project-local CLIs run through `npx` or npm scripts, and independently launched desktop apps use their own configuration. Child processes inherit the settings of the CLI that launched them. Python and Node SDK scripts are not launched through Loki, so they keep your shell's `GOOGLE_APPLICATION_CREDENTIALS`; the **`adc`** integration provides the persona's ADC login for Google commands. Set `LOKI_PROFILE=NAME` on a command to pin a persona explicitly.
 
 Personas share your OS user's permissions. Credentials use native stores or private local files; LokiShell does not encrypt those files. See each [integration's documentation](tools/) for supported login modes and cleanup limits.
 

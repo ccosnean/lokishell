@@ -78,6 +78,7 @@ Persistent settings live under `tool_config.acme` in the persona's `profile.json
 | `state.files` | Bootstrap entries with `path` and `content`; existing files are preserved |
 | `login.command` | Argument array for the native login command |
 | `login.unset_env` | Variables temporarily cleared for this login |
+| `login.token` | Instead of `login.command`: a pasted credential's persona-relative `path`, its `prompt` label, an optional full-match `pattern`, and optional `help` text. See [Token logins](#token-logins) |
 | `who.command` | Account-check argv; prints only the selected username/email to stdout |
 | `who.timeout` | Command timeout in seconds, greater than 0 and at most 60; default 10 |
 | `who.signed_out_exit_codes` | Nonzero exit codes meaning signed out; other failures remain errors |
@@ -97,6 +98,28 @@ Tools cannot own `LOKI_*` variables or change shell startup variables such as `H
 
 Only enabled integrations and their dependencies contribute variables. Launched processes can hold credentials in their environment; never print a real process's full environment in tests or logs.
 
+## Token logins
+
+Many CLIs keep their login in the OS keychain or a fixed folder under your home directory. Each OS user has one keychain, and Loki never changes `HOME`. A config-directory variable therefore can't separate those logins per persona. When the CLI reads a token from an environment variable ahead of its saved login, store a token per persona instead:
+
+```toml
+[env.from_file.ACME_TOKEN]
+path = "auth/acme-token"
+default = "loki-login-required"
+
+[login.token]
+path = "auth/acme-token"
+prompt = "Acme API token"
+pattern = "acme_[!-~]+"
+help = "Create a token at https://acme.example/settings/tokens"
+```
+
+`loki add acme` prints `help`, reads the token with a hidden prompt, and saves it with mode 0600. When stdin isn't a terminal, it reads one line from stdin instead, so scripts can pipe a token in without putting it on a command line. Empty values, whitespace, control characters, and values that don't fully match `pattern` are rejected, and nothing is saved. Loki never prints the token. After saving, it runs the integration's account check and shows the result, so a wrong token is noticed immediately.
+
+Choose a `default` that the CLI rejects. While no token is saved, the launcher then passes that placeholder, and the CLI fails instead of falling back to the shared login. Confirm in the CLI's source that its variable takes precedence over the saved login, and that an invalid value fails rather than being ignored. Clear any higher-priority credential variables in `env.unset`. List the token file in `cleanup.files`.
+
+`loki who` reports a token integration as signed out, without starting its CLI, when no token is saved. With a saved token and no account check, it reports saved credentials. See `tools/shorebird/`, `tools/vercel/`, and `tools/gitlab/` for examples. GitLab also takes its host from `{config.host}` through `env.from_config`.
+
 ## Account checks for `loki who`
 
 An integration can declare a command that prints one identity, without logging in or switching accounts:
@@ -112,7 +135,7 @@ A successful command with empty stdout means signed out. Nonempty stdout must co
 
 For structured output, multiple saved accounts, or a local credential file, declare `who = "who"` under `[hooks]` and implement `who(ctx)` in `adapter.py`. Return a dictionary containing `status`, optional `account`, and optional `detail`. Status values are `signed_in`, `signed_out`, `configured` (saved credentials), `unknown`, `unavailable`, `error`, `timeout`, or `unsupported`. Only those three result fields are displayed; do not put secrets in them.
 
-The account-check context adds `ctx.capture()` to execute `who.command` with its timeout, returning a `subprocess.CompletedProcess`, and `ctx.read_json(relative)` to read a persona-relative file or return `None` when absent. Hooks that only read files need no `who.command`. Return the selected account, not the first account in a list. Report unknown identity honestly; ADC and API-key logins may not expose an email. Avoid printing from hooks, refreshing credentials yourself, or invoking login/logout commands. Missing account-check definitions appear as `Not supported`.
+The account-check context adds `ctx.capture()` to execute `who.command` with its timeout, returning a `subprocess.CompletedProcess`, and `ctx.read_json(relative)` to read a persona-relative file or return `None` when absent. `ctx.json_object(text)` returns the first JSON object that starts a line of CLI output, skipping banners and update notices, or `None`. Hooks that only read files need no `who.command`. Return the selected account, not the first account in a list. Report unknown identity honestly; ADC and API-key logins may not expose an email. Avoid printing from hooks, refreshing credentials yourself, or invoking login/logout commands. Missing account-check definitions appear as `Not supported`.
 
 ## Optional Python hooks
 
@@ -144,6 +167,7 @@ Context operations:
 - `ctx.path(relative)`, `ctx.write(relative, content)`: scoped storage with path checks and private file modes.
 - `ctx.render(value, extra=None)`: expand supported templates.
 - `ctx.run(argv, unset=(), extra=None)`: execute with this tool's environment and dependencies, including when cleaning a disabled integration.
+- `ctx.save_token(spec)`: the [token login](#token-logins) flow for a table shaped like `login.token`, for hooks that need extra steps around it.
 - `ctx.args`: arguments supplied to an internal tool helper.
 
 `prepare` should prepare local state without authenticating or making external changes. It may be called repeatedly. Bootstrap files in `state.files` are preferable when no custom logic is needed.
@@ -158,7 +182,7 @@ bin/loki tools validate --all
 python3 -m unittest discover -s tests -v
 ```
 
-`tools/*/test_*.py` files are discovered automatically. Tests can use `tests.support.LokiFixture` with `initial_tools = ("your-tool",)` for disposable personas and command stubs. Add any extra native-command stub your tool needs. Use fictional credentials and mock network calls. Never run real login or logout commands against a contributor's account.
+`tools/*/test_*.py` files are discovered automatically. Tests can use `tests.support.LokiFixture` with `initial_tools = ("your-tool",)` for disposable personas and command stubs. Add any extra native-command stub your tool needs with `self.stub(name, python_body)`. `self.environment_of(persona, command, *names)` shows the variables a launched command receives. For token logins, `self.check_token_integration(...)` covers the shared guarantees: the placeholder, no fallback, private storage, an unchanged shell, and cleanup. Use fictional credentials and mock network calls. Never run real login or logout commands against a contributor's account.
 
 Plain `loki tools validate` checks only the current persona's enabled definitions and dependencies. Use `--all` when checking a contribution against the whole catalog. Click commands live in `lib/lokishell/commands.py`; ordinary tool contributions do not need to change them.
 

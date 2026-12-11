@@ -1,0 +1,29 @@
+schema_version = 1
+id = "stripe"
+name = "Stripe CLI"
+description = "Stripe secret or restricted API key"
+
+[cli]
+command = "stripe"
+install_hint = "brew install stripe/stripe-cli/stripe"
+
+# STRIPE_API_KEY takes precedence over every other Stripe CLI key source, including
+# `stripe login` credentials in the shared OS keychain.
+[env.from_file.STRIPE_API_KEY]
+path = "auth/stripe-key"
+default = "loki-login-required"
+
+[state]
+directories = ["auth"]
+
+[login.token]
+path = "auth/stripe-key"
+prompt = "Stripe API key"
+pattern = "(sk|rk)_(test|live)_[!-~]+"
+help = "Paste a secret (sk_) or restricted (rk_) key. Prefer test-mode or restricted keys: https://dashboard.stripe.com/apikeys"
+
+[hooks]
+who = "who"
+
+[cleanup]
+files = ["auth/stripe-key"]

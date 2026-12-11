@@ -1,4 +1,5 @@
 """Discover tool-owned definitions and compose only enabled integrations."""
+import getpass
 import importlib.util
 from collections.abc import MutableMapping
 import json
@@ -10,6 +11,7 @@ import shlex
 import shutil
 import string
 import subprocess
+import sys
 import tomllib
 
 CATALOG = Path(__file__).resolve().parents[2] / 'tools'
@@ -113,7 +115,7 @@ class Tool:
             relative_path(file['path'])
             if not isinstance(file.get('content'), str):
                 raise ValueError('state.files.content must be a string')
-        for section, keys in [('login', {'command', 'unset_env'}),
+        for section, keys in [('login', {'command', 'unset_env', 'token'}),
                               ('cleanup', {'command', 'when_nonempty', 'files', 'directories'}),
                               ('mcp', {'login', 'logout'})]:
             value = d.get(section, {})
@@ -124,6 +126,21 @@ class Tool:
                     raise ValueError(f'{section}.{key} cannot be empty')
         for name in d.get('login', {}).get('unset_env', []):
             env_name(name, 'process')
+        token = d.get('login', {}).get('token')
+        if token is not None:
+            allowed_keys(token, {'path', 'prompt', 'pattern', 'help'}, 'login.token')
+            if 'command' in d['login']:
+                raise ValueError('login needs either command or token, not both')
+            relative_path(token.get('path'))
+            if not isinstance(token.get('prompt'), str) or not token['prompt']:
+                raise ValueError('login.token.prompt must name the credential')
+            for key in ('pattern', 'help'):
+                if not isinstance(token.get(key, ''), str):
+                    raise ValueError(f'login.token.{key} must be a string')
+            try:
+                re.compile(token.get('pattern', ''))
+            except re.error as error:
+                raise ValueError(f'login.token.pattern is not a regular expression: {error}') from None
         cleanup = d.get('cleanup', {})
         for key in ('files', 'directories'):
             for path in string_list(cleanup.get(key, []), f'cleanup.{key}'):
@@ -224,6 +241,29 @@ class Context:
             raise ValueError(f'{self.tool.id}: {argv[0]} is not installed. {hint}')
         argv[0] = native
         subprocess.run(argv, env=env, check=True)
+
+    def save_token(self, spec):
+        """Store a pasted credential in a private persona file: never on argv, never echoed.
+
+        A terminal gets a hidden prompt; otherwise one line is read from stdin, so
+        `loki add TOOL < token-file` works without exposing the token in process lists.
+        """
+        label = spec['prompt']
+        if sys.stdin is not None and sys.stdin.isatty():
+            if spec.get('help'):
+                print(self.render(spec['help']), flush=True)
+            token = getpass.getpass(f'{label} (hidden): ')
+        else:
+            token = sys.stdin.readline() if sys.stdin is not None else ''
+        token = token.strip()
+        if not token:
+            raise ValueError(f'No {label} received; nothing was saved. Run loki add {self.tool.id} '
+                             'in a terminal, or pipe the token on stdin.')
+        pattern = spec.get('pattern')
+        if not token.isprintable() or any(c.isspace() for c in token) or (
+                pattern and not re.fullmatch(pattern, token)):
+            raise ValueError(f'That is not a valid {label}; nothing was saved.')
+        self.write(spec['path'], token + '\n')
 
 
 class ToolCatalog(MutableMapping):

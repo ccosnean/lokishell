@@ -17,7 +17,7 @@ import uuid
 from .registry import Registry, Context
 from . import setup_files
 
-VERSION = '0.8.0'
+VERSION = '0.9.0'
 BEGIN, END = '# BEGIN lokishell', '# END lokishell'
 NAME = re.compile(r'^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$')
 
@@ -212,20 +212,40 @@ def add(name, services, options=None):
         raise ValueError('Choose an integration from loki tools list.')
     for service in services:
         tool = catalog.get(service)
-        if 'command' not in tool.data.get('login', {}) and 'login' not in tool.data.get('hooks', {}):
+        login = tool.data.get('login', {})
+        if 'command' not in login and 'token' not in login and 'login' not in tool.data.get('hooks', {}):
             raise ValueError(f'{service} has no login action; use loki tools install {service}.')
     catalog.install(core_api(), name, services)
     for service in services:
         tool = catalog.get(service)
         context = Context(core_api(), tool, name, options)
         print(f'Connecting {service} to {name}.', flush=True)
+        login = tool.data.get('login', {})
         if 'login' in tool.data.get('hooks', {}):
             tool.call('login', context)
+        elif 'token' in login:
+            context.save_token(login['token'])
+            report_token_check(tool, name)
         else:
-            login = tool.data['login']
             context.run(login['command'], unset=login.get('unset_env', []))
         save_config(name, read_config(name))
         print(f'{service} connected for every {name} folder.')
+
+
+def report_token_check(tool, name):
+    """A pasted token gets no interactive confirmation, so show what the CLI reports for it."""
+    from . import identity
+    row = identity.check_tool(core_api(), tool, name)
+    if row['account']:
+        print(f'Account: {row["account"]}')
+    elif row['status'] in ('signed_in', 'configured'):
+        print(identity.LABELS[row['status']] + (f' ({row["detail"]})' if row['detail'] else '') + '.')
+    elif row['status'] == 'unavailable':
+        print(f'Saved. {tool.data.get("cli", {}).get("command", tool.id)} is not installed, so the token '
+              'was not checked.')
+    elif row['status'] != 'unsupported':
+        print(f'Saved, but the account check reported: {identity.LABELS[row["status"]]}. '
+              f'Check the token, then rerun loki add {tool.id} or loki who.')
 
 
 

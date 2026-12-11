@@ -1,0 +1,31 @@
+schema_version = 1
+id = "vercel"
+name = "Vercel CLI"
+description = "Vercel access token"
+
+[cli]
+command = "vercel"
+commands = ["vc"]
+install_hint = "npm install -g vercel"
+
+# With VERCEL_TOKEN set, the CLI doesn't read its saved login (auth.json or keyring)
+# and doesn't write the token to disk.
+[env.from_file.VERCEL_TOKEN]
+path = "auth/vercel-token"
+default = "loki-login-required"
+
+[state]
+directories = ["auth"]
+
+[login.token]
+path = "auth/vercel-token"
+prompt = "Vercel access token"
+help = "Create an access token in Vercel under Account Settings > Tokens."
+
+# Without a terminal, `vercel whoami` prints only the username.
+[who]
+command = ["vercel", "whoami"]
+timeout = 20
+
+[cleanup]
+files = ["auth/vercel-token"]

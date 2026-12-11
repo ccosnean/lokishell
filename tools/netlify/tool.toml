@@ -1,0 +1,32 @@
+schema_version = 1
+id = "netlify"
+name = "Netlify CLI"
+description = "Netlify personal access token"
+
+[cli]
+command = "netlify"
+commands = ["ntl"]
+install_hint = "npm install -g netlify-cli"
+
+# The CLI uses NETLIFY_AUTH_TOKEN before its keychain or config-file login.
+[env.from_file.NETLIFY_AUTH_TOKEN]
+path = "auth/netlify-token"
+default = "loki-login-required"
+
+[state]
+directories = ["auth"]
+
+[login.token]
+path = "auth/netlify-token"
+prompt = "Netlify personal access token"
+help = "Create a personal access token: https://app.netlify.com/user/applications#personal-access-tokens"
+
+[who]
+command = ["netlify", "api", "getCurrentUser"]
+timeout = 20
+
+[hooks]
+who = "who"
+
+[cleanup]
+files = ["auth/netlify-token"]
