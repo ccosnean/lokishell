@@ -85,6 +85,7 @@ class AwsTests(LokiFixture):
         subprocess.run([AWS, 'configure', 'set', 'region', 'eu-west-1'], env=env, check=True,
                        capture_output=True, cwd=self.base, timeout=60)
         self.assertIn('region = eu-west-1', (self.directory('personal') / 'aws/config').read_text())
-        (self.fake / 'aws').unlink(missing_ok=True)
-        self.env['PATH'] = os.pathsep.join([str(self.fake), os.path.dirname(AWS), self.env['PATH']])
+        # The real CLI is already on the fixture's PATH. Don't reorder PATH: bin/loki runs
+        # `/usr/bin/env python3`, and AWS's directory may hold a Python without Click.
+        self.assertFalse((self.fake / 'aws').exists())
         self.assertEqual(self.who_rows()['aws']['status'], 'signed_out')
